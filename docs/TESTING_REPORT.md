@@ -6,12 +6,13 @@ _Machine: Windows 11 Enterprise (build 26300), 8 logical CPUs, 16 GB RAM, NVMe S
 
 | Suite | Command | Result |
 | --- | --- | --- |
-| Engine unit tests (Windows) | `cargo test -j 2 --lib` | **133 passed**, 0 failed, 3 ignored (clipboard; Office copies; timing on a real drive index) |
+| Engine unit tests (Windows) | `cargo test -j 2 --lib` | **135 passed**, 0 failed, 3 ignored (clipboard; Office copies; timing on a real drive index) |
 | UI-controller unit tests | `cargo test -j 2 --bin cairn` | **12 passed**, 0 failed |
 | End-to-end self-test (Windows, debug) | `cairn --self-test` | **36 / 36** |
 | End-to-end self-test (Windows, release) | `dist\cairn.exe --self-test` | **36 / 36** |
 | End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from `dist\cairn-0.3.0-linux-x86_64.tar.gz` | **36 / 36**; `install.sh` and `--remove` tried in a temporary home folder |
-| macOS | `cargo-zigbuild check --target aarch64-apple-darwin` | type-checks; **never run on a Mac** |
+| Engine unit tests (macOS, Linux) | `cargo test --lib` on GitHub's machines | **111 passed**, 0 failed, 2 ignored (tests of Windows features are left out) |
+| End-to-end self-test (macOS, Apple silicon) | `cairn --self-test` on GitHub's Mac | **36 / 36**; not yet used by hand on a Mac |
 | Installer unit tests | `cargo test --release -p cairn-setup` | **3 passed** |
 | Installer | dry run, then a real uninstall of v0.2.0 and install of v0.3.0 | done on the owner's PC; settings kept; Apps & features, Start menu shortcut (Ctrl+Alt+E) and "Open in Cairn" checked |
 | Whole-drive index | elevated run on C: | **2,375,722 items** indexed after the owner approved the Windows prompt. The first storage format took about 2 minutes and 788 MB; the final one, run again for real: **2,378,951 items, 145 MB** |
@@ -156,7 +157,7 @@ These need a person at the keyboard and mouse (they can't be driven by the autom
 v0.3.0:
 
 ```
-cargo test -j 2 --lib                     test result: ok. 133 passed; 0 failed; 3 ignored
+cargo test -j 2 --lib                     test result: ok. 135 passed; 0 failed; 3 ignored
 cargo test -j 2 --bin cairn               test result: ok. 12 passed; 0 failed; 0 ignored
 cargo test --release -j 2 -p cairn-setup  test result: ok. 3 passed; 0 failed; 0 ignored
 dist\cairn.exe --self-test                Cairn self-test: 36/36 checks passed   (exit 0)

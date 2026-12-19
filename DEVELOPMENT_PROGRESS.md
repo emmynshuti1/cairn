@@ -70,7 +70,7 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 - None in progress. See *Remaining* for follow-up ideas.
 
 ## Remaining / future work
-- Run the macOS version on a Mac (it is type-checked only) and publish packages from the CI workflow.
+- Try the macOS version by hand (only the automatic tests have run on a Mac) and publish packages from the CI workflow.
 - Azure Cloud Shell was tested against a local stand-in for the service, not with a real Azure account.
 - A hands-on pass with mouse and keyboard (checklist in `docs/TESTING_REPORT.md` §7).
 - Charts, SmartArt and equations in Cairn's own document view (shown as labelled boxes; *Show exact layout* has them).
@@ -117,7 +117,7 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 | v0.2 compile | Terminal height bound to window height (layout loop) | Height clamped while dragging instead |
 
 ## Testing results
-See `docs/TESTING_REPORT.md`. Latest (v0.3.0): engine 133/133 (+3 opt-in), controller 12/12, installer 3/3, end-to-end self-test 36/36 on Windows and on Linux (Ubuntu 24.04).
+See `docs/TESTING_REPORT.md`. Latest (v0.3.0): engine 135/135 on Windows (+3 opt-in) and 111/111 on macOS and Linux, controller 12/12, installer 3/3, end-to-end self-test 36/36 on Windows, on Linux (Ubuntu 24.04) and on GitHub's Apple-silicon Mac.
 
 ## Architectural decisions
 1. **Rust + Slint + windows crate + SQLite**, no async runtime; long-lived worker threads with channels; results return to the UI thread with `invoke_from_event_loop` and a thread-local controller (`with_app`/`post`).
