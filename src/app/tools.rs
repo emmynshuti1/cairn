@@ -972,10 +972,18 @@ fn build_dup_state(d: &super::state::DupsData) -> DupState {
     }
 }
 
-/// The sample files for tests and screenshots: next to the sources, or in
-/// `CAIRN_SAMPLES` for a build that was made on another system.
+/// The project folder this program was built in, found from where the program
+/// is: a path fixed at build time would reveal the builder's folder names.
+fn project_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let found = exe.ancestors().find(|d| d.join("samples").is_dir() && d.join("Cargo.toml").is_file()).map(Path::to_path_buf);
+    found.or_else(|| std::env::current_dir().ok()).unwrap_or_default()
+}
+
+/// The sample files for tests and screenshots: in the project folder, or in
+/// `CAIRN_SAMPLES` for a program that was copied elsewhere.
 pub fn samples_dir() -> PathBuf {
-    std::env::var_os("CAIRN_SAMPLES").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("samples"))
+    std::env::var_os("CAIRN_SAMPLES").map(PathBuf::from).unwrap_or_else(|| project_dir().join("samples"))
 }
 
 /// `--snapshot <screen> [file.png]`: opens a screen, waits for it to settle,
@@ -985,7 +993,7 @@ pub fn schedule_snapshot(ui: &AppWindow, spec: String) {
     let screen = parts.next().unwrap_or("home").to_string();
     let out = parts.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("snapshot-{screen}.png")));
     let samples = samples_dir();
-    let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let project = project_dir();
     super::with_app(move |app| {
         let p = 0;
         match screen.as_str() {
