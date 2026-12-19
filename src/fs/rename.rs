@@ -240,7 +240,8 @@ mod tests {
     use super::*;
 
     fn inputs(names: &[&str]) -> Vec<RenameInput> {
-        names.iter().map(|n| RenameInput { path: PathBuf::from(format!(r"C:\nonexistent-cairn\{n}")), is_dir: false, modified: None }).collect()
+        let dir = PathBuf::from(if cfg!(windows) { r"C:\nonexistent-cairn" } else { "/nonexistent-cairn" });
+        names.iter().map(|n| RenameInput { path: dir.join(n), is_dir: false, modified: None }).collect()
     }
 
     #[test]
@@ -279,7 +280,7 @@ mod tests {
         let opts = RenameOptions { template: "same".into(), ..Default::default() };
         let p = plan(&inputs(&["a.txt", "b.txt"]), &opts);
         assert_eq!(p.conflicts(), 2);
-        let opts = RenameOptions { template: "bad:name".into(), ..Default::default() };
+        let opts = RenameOptions { template: if cfg!(windows) { "bad:name" } else { "bad/name" }.into(), ..Default::default() };
         assert_eq!(plan(&inputs(&["a.txt"]), &opts).conflicts(), 1);
         let opts = RenameOptions { template: "{oops}".into(), ..Default::default() };
         assert!(plan(&inputs(&["a.txt"]), &opts).error.is_some());

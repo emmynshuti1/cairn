@@ -96,8 +96,9 @@ mod unix {
     pub fn empty_all() -> Result<(), String> {
         trash::empty()
     }
-    pub fn short_path(_path: &Path) -> Option<PathBuf> {
-        None
+    /// Only Windows has short names.
+    pub fn long_path(path: &Path) -> PathBuf {
+        path.to_path_buf()
     }
 }
 #[cfg(not(windows))]
@@ -255,28 +256,72 @@ pub fn recycle_long_path(path: &Path) -> Result<(), String> {
     if paths::exists_no_follow(path) { Err("The item couldn't be moved to the Recycle Bin.".into()) } else { Ok(()) }
 }
 
-/// Compares a recorded original path with a long path, allowing for the
-/// item having been recycled through its 8.3 short name.
+/// Whether a recorded original path and `original` are the same item. Either
+/// may use 8.3 short names: the Recycle Bin usually records the full name of
+/// an item recycled through its short one.
 fn same_original(recorded: &Path, original: &Path) -> bool {
     if paths::eq_ignore_case(recorded, original) {
         return true;
     }
-    match (recorded.parent(), original.parent(), recorded.file_name(), original.file_name()) {
-        (Some(rp), Some(op), Some(rn), Some(on)) => {
-            let parent_match = paths::eq_ignore_case(rp, op) || short_path(op).is_some_and(|s| paths::eq_ignore_case(&s, rp));
-            parent_match && (rn.to_string_lossy().eq_ignore_ascii_case(&on.to_string_lossy()) || rn.to_string_lossy().contains('~'))
-        }
-        _ => false,
+    let (Some(rp), Some(op), Some(rn), Some(on)) = (recorded.parent(), original.parent(), recorded.file_name(), original.file_name()) else { return false };
+    let (r, o) = (rn.to_string_lossy(), on.to_string_lossy());
+    let same_name = paths::eq_ignore_case(Path::new(rn), Path::new(on)) || (cfg!(windows) && (is_short_name_of(&r, &o) || is_short_name_of(&o, &r)));
+    same_name && (paths::eq_ignore_case(rp, op) || paths::eq_ignore_case(&long_path(rp), &long_path(op)))
+}
+
+/// Whether `short` (such as `QUARTE~1.DOC`) is a name Windows could have made
+/// for `long`. A "~" alone proves nothing: `~$report.docx` is an ordinary name.
+fn is_short_name_of(short: &str, long: &str) -> bool {
+    let split = |n: &str| n.rsplit_once('.').map_or((n.to_uppercase(), String::new()), |(b, e)| (b.to_uppercase(), e.to_uppercase()));
+    let clean = |t: &str| -> String { t.chars().filter(|c| !matches!(c, ' ' | '.')).map(|c| if "+,;=[]".contains(c) { '_' } else { c }).collect() };
+    let (short_base, short_ext) = split(short);
+    let (long_base, long_ext) = split(long);
+    let Some((stem, number)) = short_base.split_once('~') else { return false };
+    if stem.is_empty() || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) || short_base.chars().count() > 8 {
+        return false;
     }
+    let (base, ext) = (clean(&long_base), clean(&long_ext));
+    if base == long_base && ext == long_ext && base.chars().count() <= 8 && ext.chars().count() <= 3 {
+        return false; // Short enough already, so Windows makes no other name.
+    }
+    // Either the first letters, or one or two letters and a four-digit hash.
+    let stem: Vec<char> = stem.chars().collect();
+    let hashed = matches!(stem.len(), 5 | 6) && stem[stem.len() - 4..].iter().all(|c| c.is_ascii_hexdigit());
+    let starts = |n: usize| base.starts_with(&stem[..n].iter().collect::<String>());
+    ext.chars().take(3).eq(short_ext.chars()) && (starts(stem.len()) || (hashed && starts(stem.len() - 4)))
 }
 
 /// The 8.3 short form of an existing path, if the volume has short names.
 #[cfg(windows)]
 pub fn short_path(path: &Path) -> Option<PathBuf> {
     use windows::Win32::Storage::FileSystem::GetShortPathNameW;
-    let long = paths::wide(path);
-    let mut buf = vec![0u16; 1024];
-    let n = unsafe { GetShortPathNameW(windows::core::PCWSTR(long.as_ptr()), Some(&mut buf)) } as usize;
+    path_form(path, |p, buf| unsafe { GetShortPathNameW(p, Some(buf)) })
+}
+
+/// The path with every short name in it written out in full. Parts that no
+/// longer exist are kept as they are.
+#[cfg(windows)]
+pub fn long_path(path: &Path) -> PathBuf {
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+    if !path.to_string_lossy().contains('~') {
+        return path.to_path_buf();
+    }
+    for folder in path.ancestors() {
+        if let Some(full) = path_form(folder, |p, buf| unsafe { GetLongPathNameW(p, Some(buf)) }) {
+            return match path.strip_prefix(folder) {
+                Ok(rest) if !rest.as_os_str().is_empty() => full.join(rest),
+                _ => full,
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(windows)]
+fn path_form(path: &Path, convert: impl Fn(windows::core::PCWSTR, &mut [u16]) -> u32) -> Option<PathBuf> {
+    let wide = paths::wide(path);
+    let mut buf = vec![0u16; 32_768];
+    let n = convert(windows::core::PCWSTR(wide.as_ptr()), &mut buf) as usize;
     if n == 0 || n >= buf.len() {
         return None;
     }
@@ -294,7 +339,8 @@ pub fn restore(original: &Path, not_before: SystemTime) -> Result<(), String> {
     let candidate = list_recycled(original)
         .into_iter()
         .filter(|i| same_original(&i.original, original) && i.deleted >= threshold && paths::exists_no_follow(&i.data_file))
-        .max_by_key(|i| i.deleted)
+        // The very same name wins over one that is only a possible short form.
+        .max_by_key(|i| (i.original.file_name().map(|n| n.to_ascii_lowercase()) == original.file_name().map(|n| n.to_ascii_lowercase()), i.deleted))
         .ok_or_else(|| format!("\"{}\" is no longer in the Recycle Bin.", super::entry::display_name(original)))?;
     if let Some(parent) = original.parent() {
         std::fs::create_dir_all(paths::to_long(parent)).map_err(|e| format!("Couldn't recreate the original folder: {e}"))?;
@@ -381,5 +427,41 @@ mod tests {
         restore(&file, before).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"precious");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder opened by its 8.3 short name (as in `%TEMP%` when the user
+    /// name is long): the Recycle Bin records the full name instead.
+    #[test]
+    fn restores_into_a_folder_opened_by_its_short_name() {
+        let dir = std::env::temp_dir().join(format!("cairn recycle with a long name {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let short = short_path(&dir).filter(|s| !paths::eq_ignore_case(s, &dir));
+        if let (true, Some(short)) = (has_recycle_bin(&dir), short) {
+            for (recycled_as, restored_as) in [(&short, &short), (&short, &dir), (&dir, &short)] {
+                std::fs::write(dir.join("keep me safe.txt"), b"precious").unwrap();
+                let before = SystemTime::now();
+                send_to_recycle_bin(&[recycled_as.join("keep me safe.txt")]).unwrap();
+                restore(&restored_as.join("keep me safe.txt"), before).unwrap();
+                assert_eq!(std::fs::read(dir.join("keep me safe.txt")).unwrap(), b"precious");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Office's lock files contain a "~" like short names do, and must never
+    /// come back under another file's name.
+    #[test]
+    fn a_tilde_in_a_name_matches_only_that_file() {
+        let d = Path::new(r"C:\nonexistent-cairn");
+        let same = |recorded: &str, original: &str| same_original(&d.join(recorded), &d.join(original));
+        assert!(same("Report.docx", "report.DOCX"));
+        assert!(!same("~$report.docx", "report.docx"));
+        assert!(!same("notes~old.txt", "photo.txt"));
+        assert!(!same("PHOTOS~1.TXT", "quarterly report.txt"));
+        assert!(!same("QUARTE~1.TXT", "quarterly report.docx"));
+        assert!(same("QUARTE~1.DOC", "quarterly report.docx"));
+        assert!(same("QU3F2A~1.DOC", "quarterly report.docx"));
+        assert!(!same("PHOTO~1.TXT", "photo.txt"));
+        assert!(!same("QUARTE~1", "quarterly report.docx"));
     }
 }

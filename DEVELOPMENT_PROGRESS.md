@@ -92,6 +92,8 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 ## Bugs found during testing and fixed
 | Found by | Bug | Fix |
 | --- | --- | --- |
+| GitHub test run (Windows) | Undo of a delete couldn't find the item when its folder was opened by its 8.3 short name, such as `%TEMP%` with a long user name | Both folder paths are written out in full before they are compared |
+| Code review after that run | Undo could restore Word's `~$report.docx` under the name `report.docx`, because any name with a `~` counted as a short name | Only names Windows could really have made count, and the exact name always wins |
 | Unit test | Walker tests shared a temp folder and raced | Per-test folders |
 | Snapshot review | Split view stopped repainting (layout feedback loop from breadcrumb self-positioning) | Rust pre-computes crumb widths; leading crumbs collapse to "…" |
 | Snapshot review | Preview metadata rows stretched to fill the pane | Fixed row heights / no vertical stretch |
