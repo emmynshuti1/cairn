@@ -34,20 +34,30 @@ impl Package {
     }
 
     pub fn bytes(&self, name: &str) -> Option<Vec<u8>> {
+        self.bytes_up_to(name, PART_LIMIT)
+    }
+
+    fn bytes_up_to(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
         let e = self.entries.get(name.trim_start_matches('/'))?;
         let mut v = Vec::new();
-        zip::extract(&self.path, e, &mut v, PART_LIMIT, &AtomicBool::new(false)).ok()?;
+        zip::extract(&self.path, e, &mut v, limit, &AtomicBool::new(false)).ok()?;
         Some(v)
     }
 
     pub fn text(&self, name: &str) -> Option<String> {
-        let b = self.bytes(name)?;
+        self.text_up_to(name, PART_LIMIT)
+    }
+
+    pub fn text_up_to(&self, name: &str, limit: u64) -> Option<String> {
+        let b = self.bytes_up_to(name, limit)?;
         // Office writes UTF-8; a few tools write UTF-16 with a byte-order mark.
         if b.starts_with(&[0xFF, 0xFE]) {
             let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             return Some(String::from_utf16_lossy(&u));
         }
-        Some(String::from_utf8_lossy(&b).trim_start_matches('\u{FEFF}').to_string())
+        // Without a copy where possible: some parts are huge.
+        let s = String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Some(if s.starts_with('\u{FEFF}') { s.trim_start_matches('\u{FEFF}').to_string() } else { s })
     }
 
     /// Relationships of a part, with targets resolved to package paths.

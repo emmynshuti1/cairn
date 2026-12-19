@@ -1,6 +1,6 @@
 //! Per-pane and per-tab state kept by the controller.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use cairn::analysis::duplicates::DupGroup;
 use cairn::analysis::scan::SizeTree;
+use cairn::fs::columns::{self, Col};
 use cairn::fs::entry::Entry;
 use cairn::fs::watcher::Watcher;
 
 use super::model::FileListModel;
-use crate::{SearchState, TabKind};
+use crate::{ColumnSpec, SearchState, TabKind};
 
 /// Where a tab is. Back/forward history works across all kinds.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +25,7 @@ pub enum Location {
     Duplicates(PathBuf),
     Settings,
     RecycleBin,
-    /// Inside a ZIP archive: (archive file, folder inside it — "" or "a/b/").
+    /// Inside an archive: (archive file, folder inside it — "" or "a/b/").
     Archive(PathBuf, String),
 }
 
@@ -118,6 +119,11 @@ pub struct StorageData {
     pub cancel: Option<Arc<AtomicBool>>,
     pub tile_size: (f32, f32),
     pub generation: u64,
+    /// 0 size, 1 name, 2 number of files
+    pub sort: i32,
+    pub asc: bool,
+    /// 0 map and lists, 1 map, 2 lists
+    pub view: i32,
 }
 
 #[derive(Default)]
@@ -130,14 +136,64 @@ pub struct DupsData {
     pub cancel: Option<Arc<AtomicBool>>,
     pub has_data: bool,
     pub generation: u64,
+    /// 0 space to win back, 1 file size, 2 copies, 3 name
+    pub sort: i32,
+    pub asc: bool,
+    pub compact: bool,
+}
+
+impl DupsData {
+    /// Orders the groups; marks refer to positions, so they move along.
+    pub fn resort(&mut self) {
+        let mut order: Vec<usize> = (0..self.groups.len()).collect();
+        let name = |g: &DupGroup| g.files.first().map(|f| cairn::fs::entry::display_name(&f.path).to_lowercase()).unwrap_or_default();
+        order.sort_by(|&a, &b| {
+            let (x, y) = (&self.groups[a], &self.groups[b]);
+            let o = match self.sort {
+                1 => x.size.cmp(&y.size),
+                2 => x.files.len().cmp(&y.files.len()),
+                3 => cairn::util::natural_cmp(&name(x), &name(y)),
+                _ => x.wasted().cmp(&y.wasted()),
+            };
+            if self.asc { o } else { o.reverse() }
+        });
+        self.marked = self.marked.iter().filter_map(|(g, f)| order.iter().position(|o| o == g).map(|n| (n, *f))).collect();
+        self.groups = order.iter().map(|&i| self.groups[i].clone()).collect();
+    }
+}
+
+/// How a list is shown: what new tabs start with and folders remember.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListLook {
+    pub view: i32,
+    /// Up to two columns with their direction, main one first.
+    pub sort: Vec<(Col, bool)>,
+    pub group: Option<Col>,
+}
+
+impl Default for ListLook {
+    fn default() -> Self {
+        ListLook { view: 0, sort: vec![(Col::Name, true)], group: None }
+    }
+}
+
+impl ListLook {
+    /// "1-,0+" → date modified newest first, then name.
+    pub fn sort_text(&self) -> String {
+        self.sort.iter().map(|(c, asc)| format!("{}{}", *c as i32, if *asc { '+' } else { '-' })).collect::<Vec<_>>().join(",")
+    }
+    pub fn parse_sort(s: &str) -> Vec<(Col, bool)> {
+        let v: Vec<(Col, bool)> = s.split(',').filter_map(|p| Some((Col::from_i32(p.trim_end_matches(['+', '-']).parse().ok()?)?, !p.ends_with('-')))).take(2).collect();
+        if v.is_empty() { vec![(Col::Name, true)] } else { v }
+    }
 }
 
 pub struct Tab {
     pub history: Vec<Location>,
     pub cursor: usize,
-    pub view: i32,
-    pub sort: i32,
-    pub asc: bool,
+    pub look: ListLook,
+    /// Groups ticked in the column drop-downs.
+    pub picks: HashMap<Col, HashSet<String>>,
     pub filter: String,
     pub search: SearchData,
     pub storage: StorageData,
@@ -145,12 +201,12 @@ pub struct Tab {
     /// Recycle Bin items listed in this tab (entries point at their data files).
     pub recycle: Vec<cairn::fs::recycle::RecycledItem>,
     /// Cached archive directory for Archive tabs.
-    pub archive: Option<std::sync::Arc<Vec<cairn::fs::zip::ZipEntry>>>,
+    pub archive: Option<std::sync::Arc<Vec<cairn::fs::archive::ArcEntry>>>,
 }
 
 impl Tab {
-    pub fn new(loc: Location, view: i32) -> Tab {
-        Tab { history: vec![loc], cursor: 0, view, sort: 0, asc: true, filter: String::new(), search: SearchData::default(), storage: StorageData::default(), dups: DupsData::default(), recycle: Vec::new(), archive: None }
+    pub fn new(loc: Location, look: ListLook) -> Tab {
+        Tab { history: vec![loc], cursor: 0, look, picks: HashMap::new(), filter: String::new(), search: SearchData::default(), storage: StorageData::default(), dups: DupsData::default(), recycle: Vec::new(), archive: None }
     }
 
     pub fn location(&self) -> &Location {
@@ -194,10 +250,43 @@ impl Tab {
     }
 }
 
+/// Matches of the filter box in subfolders.
+#[derive(Default)]
+pub struct DeepFilter {
+    pub generation: u64,
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub results: Vec<Entry>,
+    /// Results are part of the list.
+    pub active: bool,
+    pub running: bool,
+    pub truncated: bool,
+}
+
+impl DeepFilter {
+    pub fn stop(&mut self) {
+        if let Some(c) = self.cancel.take() {
+            c.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.generation += 1;
+        self.running = false;
+    }
+}
+
 pub struct Pane {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub model: Rc<FileListModel>,
+    pub grid: Rc<super::model::GridModel>,
+    /// Columns with their widths, and the same for the UI.
+    pub columns: Vec<(Col, f32)>,
+    pub column_specs: Rc<slint::VecModel<ColumnSpec>>,
+    pub deep: DeepFilter,
+    /// Where the filter text was typed; it is dropped when leaving.
+    pub filter_for: Option<Location>,
+    /// "main · 3 changes" while the folder is in a Git repository.
+    pub git_branch: String,
+    pub git_cancel: Option<Arc<AtomicBool>>,
+    pub details_cancel: Option<Arc<AtomicBool>>,
     pub req_id: u64,
     pub loading: bool,
     pub message: String,
@@ -219,11 +308,19 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn new(model: Rc<FileListModel>, first: Location, view: i32) -> Pane {
+    pub fn new(model: Rc<FileListModel>, first: Location, look: ListLook) -> Pane {
         Pane {
-            tabs: vec![Tab::new(first, view)],
+            tabs: vec![Tab::new(first, look)],
             active: 0,
+            grid: Rc::new(super::model::GridModel(model.clone())),
             model,
+            columns: columns::default_layout(),
+            column_specs: Rc::new(slint::VecModel::default()),
+            deep: DeepFilter::default(),
+            filter_for: None,
+            git_branch: String::new(),
+            git_cancel: None,
+            details_cancel: None,
             req_id: 0,
             loading: false,
             message: String::new(),
@@ -271,8 +368,16 @@ mod tests {
     }
 
     #[test]
+    fn sort_orders_round_trip() {
+        let l = ListLook { sort: vec![(Col::Modified, false), (Col::Name, true)], ..Default::default() };
+        assert_eq!(l.sort_text(), "1-,0+");
+        assert_eq!(ListLook::parse_sort(&l.sort_text()), l.sort);
+        assert_eq!(ListLook::parse_sort("99+,x"), vec![(Col::Name, true)]);
+    }
+
+    #[test]
     fn history_branches() {
-        let mut t = Tab::new(Location::Home, 0);
+        let mut t = Tab::new(Location::Home, ListLook::default());
         t.push(Location::Folder(PathBuf::from(r"C:\a")));
         t.push(Location::Folder(PathBuf::from(r"C:\b")));
         t.cursor = 1;

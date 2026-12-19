@@ -123,7 +123,7 @@ impl Terminals {
 }
 
 fn menu_item(id: String, title: String) -> MenuEntry {
-    MenuEntry { id: id.into(), title: title.into(), shortcut: SharedString::default(), enabled: true, separator: false, danger: false }
+    MenuEntry { id: id.into(), title: title.into(), shortcut: SharedString::default(), enabled: true, separator: false, danger: false, dot: 0 }
 }
 
 fn menu_sep() -> MenuEntry {
@@ -273,6 +273,8 @@ impl App {
         td.set_cursor_row((s.scrollback.len() + s.cy) as i32);
         td.set_cursor_col(s.cx as i32);
         td.set_cursor_visible(s.cursor_visible);
+        td.set_takes_mouse(s.mouse > 0);
+        td.set_full_screen(s.full_screen());
     }
 
     fn term_output(&mut self, id: u64, bytes: &[u8]) {
@@ -415,6 +417,30 @@ impl App {
         td.invoke_clear_selection();
         td.set_jump_token(td.get_jump_token() + 1);
         true
+    }
+
+    /// The mouse, for programs that want it (mc, htop, vim…). Others that
+    /// fill the screen (less, man) get the wheel as arrow keys.
+    pub fn term_mouse(&mut self, button: u8, down: bool, moved: bool, col: usize, row: usize, held: u8) {
+        let Some(t) = self.terms.current() else { return };
+        let Some(session) = &t.session else { return };
+        let s = t.screen.borrow();
+        let Some(row) = row.checked_sub(s.scrollback.len()) else { return };
+        let bytes = if s.mouse == 0 && button >= 64 && s.full_screen() {
+            let key: &[u8] = match (button, s.app_cursor) {
+                (64, true) => b"\x1bOA",
+                (64, false) => b"\x1b[A",
+                (_, true) => b"\x1bOB",
+                _ => b"\x1b[B",
+            };
+            Some(key.repeat(3))
+        } else {
+            s.mouse_event(button, down, moved, col, row, held)
+        };
+        drop(s);
+        if let Some(b) = bytes {
+            let _ = session.write(&b);
+        }
     }
 
     pub fn term_resized(&mut self, cols: i32, rows: i32) {

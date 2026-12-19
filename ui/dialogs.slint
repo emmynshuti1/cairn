@@ -7,7 +7,7 @@ import { Icons } from "icons.slint";
 import { Glyph, IconButton, TextButton, Field, Segmented, HLine, SectionTitle, Spinner } from "widgets.slint";
 import { Dialogs, Bridge, PaletteItem, MenuEntry, FocusRequest } from "state.slint";
 
-component Scrim inherits Rectangle {
+export component Scrim inherits Rectangle {
     callback dismissed();
     background: Theme.scrim;
     TouchArea {
@@ -15,7 +15,7 @@ component Scrim inherits Rectangle {
     }
 }
 
-component DialogFrame inherits Rectangle {
+export component DialogFrame inherits Rectangle {
     in property <string> title;
     in property <image> icon;
     in property <bool> has-icon: false;
@@ -288,68 +288,6 @@ export component BatchRenameDialog inherits Rectangle {
     }
 }
 
-export component PropertiesDialog inherits Rectangle {
-    Scrim { dismissed => { Bridge.props-close(); } }
-    DialogFrame {
-        width: min(parent.width - 40px, 520px);
-        height: min(parent.height - 40px, 560px);
-        title: Dialogs.props-name;
-        has-icon: true;
-        icon: Icons.for-category(Dialogs.props-category);
-        icon-tint: Theme.category-color(Dialogs.props-category);
-        close => { Bridge.props-close(); }
-        Segmented {
-            options: ["General", "Security"];
-            selected <=> Dialogs.props-tab;
-        }
-        if Dialogs.props-tab == 0: VerticalLayout {
-            vertical-stretch: 1;
-            spacing: 6px;
-            for m in Dialogs.props-general: HorizontalLayout {
-                spacing: 12px;
-                Text { text: m.key; color: Theme.text-muted; width: 110px; font-size: Theme.font-small + 0.5px; }
-                Text { text: m.value; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; font-size: Theme.font-small + 0.5px; }
-            }
-            Rectangle { height: 6px; }
-            if Dialogs.props-can-edit-attrs: HorizontalLayout {
-                spacing: 16px;
-                CheckBox { text: "Read-only"; checked <=> Dialogs.props-readonly; }
-                CheckBox { text: "Hidden"; checked <=> Dialogs.props-hidden; }
-            }
-            Rectangle { vertical-stretch: 1; }
-        }
-        if Dialogs.props-tab == 1: VerticalLayout {
-            vertical-stretch: 1;
-            spacing: 6px;
-            Text {
-                text: "Permissions are shown read-only. Use Windows Properties to change them.";
-                color: Theme.text-muted;
-                font-size: Theme.font-small;
-                wrap: word-wrap;
-            }
-            ListView {
-                vertical-stretch: 1;
-                for m in Dialogs.props-security: HorizontalLayout {
-                    height: 40px;
-                    spacing: 12px;
-                    VerticalLayout {
-                        alignment: center;
-                        Text { text: m.key; color: Theme.text; font-size: Theme.font-small + 0.5px; overflow: elide; }
-                        Text { text: m.value; color: Theme.text-muted; font-size: Theme.font-small; overflow: elide; }
-                    }
-                }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            TextButton { text: "Windows Properties…"; has-icon: true; icon: Icons.external; clicked => { Bridge.props-native(); } }
-            Rectangle { horizontal-stretch: 1; }
-            TextButton { text: "Close"; clicked => { Bridge.props-close(); } }
-            if Dialogs.props-can-edit-attrs: TextButton { text: "Apply"; primary: true; clicked => { Bridge.props-apply(); } }
-        }
-    }
-}
-
 export component CommandPalette inherits Rectangle {
     Scrim { dismissed => { Bridge.palette-close(); } }
     Rectangle {
@@ -447,9 +385,10 @@ export component ContextMenu inherits Rectangle {
     }
     menu := Rectangle {
         property <length> w: 260px;
-        property <length> h: box.preferred-height;
-        x: min(Dialogs.menu-x, parent.width - w - 6px);
-        y: Dialogs.menu-y + h > parent.height - 6px ? max(6px, Dialogs.menu-y - h) : Dialogs.menu-y;
+        // Menus longer than the window scroll.
+        property <length> h: min(box.preferred-height, parent.height - 12px);
+        x: clamp(Dialogs.menu-x, 6px, parent.width - w - 6px);
+        y: Dialogs.menu-y + h <= parent.height - 6px ? Dialogs.menu-y : Dialogs.menu-y - h >= 6px ? Dialogs.menu-y - h : parent.height - h - 6px;
         width: w;
         height: h;
         background: Theme.raised;
@@ -469,7 +408,10 @@ export component ContextMenu inherits Rectangle {
             }
         }
         TouchArea { }
-        box := VerticalLayout {
+        Flickable {
+            interactive: box.preferred-height > self.height;
+            content-height: box.preferred-height;
+            box := VerticalLayout {
             padding: 4px;
             for entry in Dialogs.menu-entries: Rectangle {
                 height: entry.separator ? 9px : 30px;
@@ -492,6 +434,8 @@ export component ContextMenu inherits Rectangle {
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 10px;
+                        spacing: 8px;
+                        if entry.dot > 0: Rectangle { width: 12px; height: 12px; y: (parent.height - self.height) / 2; border-radius: 6px; background: Theme.tag-color(entry.dot); }
                         Text {
                             text: entry.title;
                             color: !entry.enabled ? Theme.text-faint : entry.danger ? Theme.danger : Theme.text;
@@ -508,12 +452,13 @@ export component ContextMenu inherits Rectangle {
                     }
                 }
             }
+            }
         }
     }
 }
 
 export component Toast inherits Rectangle {
-    width: min(row.preferred-width + 28px, 560px);
+    width: min(row.preferred-width + 28px, 760px);
     height: 44px;
     background: Theme.dark ? #2C3238 : #22272C;
     border-radius: 8px * Theme.corner-scale;

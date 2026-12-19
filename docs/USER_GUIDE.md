@@ -5,7 +5,7 @@
 * **Sidebar** (Ctrl+B): Home, Quick access (your pinned folders), drives with free space, saved workspaces and tools. Drop files on a Quick access folder or drive to copy/move them there. Right-click a pinned folder to reorder or unpin it.
 * **Command bar**: New, Cut/Copy/Paste, Rename, Delete, Sort and View menus, Terminal, split view and preview toggles, and *More*. Hide groups you don't use in *Settings → Layout & startup*.
 * **Panes and tabs**: each pane has its own tabs. Ctrl+T new tab, Ctrl+W close, Ctrl+Tab next, middle-click a folder to open it in a new tab. **Ctrl+\\** splits the window into two panes; **F6** switches between them.
-* **Navigation bar**: Back (Alt+Left), Forward (Alt+Right), Up (Alt+Up or Backspace), Refresh (Ctrl+R). Click a breadcrumb to jump there, or click the empty part of the bar (or press Ctrl+L) to type a path — Tab completes folder names.
+* **Navigation bar**: Back (Alt+Left), Forward (Alt+Right), Up (Alt+Up or Backspace), Refresh (Ctrl+R). Click a breadcrumb to jump there, or click the empty part of the bar (or press Ctrl+L) to type a path — suggestions appear below. **×**, Esc, or a click anywhere else ends typing. The box on the right filters the page: files in a folder, settings on the Settings page, folders and drives on Home.
 * **Status bar**: item counts, selection size, free space, running operations (click to open the Operations drawer), hidden-file and theme toggles.
 
 ## Paths you can type or paste
@@ -22,8 +22,14 @@
 | Rename many | Select several and press F2 or Ctrl+Shift+R: find/replace (with regex), templates such as `Holiday {n:3}` or `{date} {name}`, letter case, live preview with conflicts highlighted |
 | Copy / move | Ctrl+C / Ctrl+X then Ctrl+V — works with Explorer and other apps too. In split view: F5 copies and Shift+F5 moves to the other pane. Or drag: the label shows *Move to …* or *Copy to …* before you drop (Ctrl forces copy, Shift forces move) |
 | Delete | Delete moves to the Recycle Bin. Shift+Delete deletes permanently after a clear confirmation. Drives without a Recycle Bin (USB sticks, network shares) always ask first |
-| New folder / file | Ctrl+Shift+N / Ctrl+Alt+N or the *New* menu |
-| Properties | Alt+Enter: size (folders are measured in the background), dates, attributes (Read-only and Hidden can be changed) and permissions; *Windows Properties…* opens the system dialog |
+| New folder / file | Ctrl+Shift+N / Ctrl+Alt+N or the *New* menu. It offers the common types directly; *Other file…* lists about 40 (documents, code, data, web, pictures) — pick one or type the extension yourself. Files you put into *My templates* appear in the menu too |
+| Paste text or a picture | Ctrl+V in a folder: copied text becomes a file of a fitting type (.txt, .json, .html, .url…), a copied picture a .png |
+| Open / save with Cairn's window | Ctrl+O opens files with a full file window: places, filter, views, file types. *Copy to…*, *Move to…* and *Extract to…* use the same window to choose a folder |
+| Shelf | Ctrl+Shift+S (or right-click → *Put on the shelf*) collects items from any number of folders in a bar at the bottom; *Copy here* / *Move here* then puts them all into the open folder |
+| Quick Look | Space shows the selected file in large; arrow keys go to the next file, Space or Esc closes |
+| Tags | Right-click → *Tags…*: seven colours you can rename. Tagged items are listed in the sidebar; `tag:red` filters and searches for them |
+| What's using this? | Right-click a file that can't be deleted or renamed to see which program has it open |
+| Properties | Alt+Enter, for one item or many. **General**: name (can be changed here), type, place, size and size on disk, dates, attributes, owner, default program, tags. **Edit**: change the dates and attributes — read-only, hidden, system, archive, compressed, not indexed — for a file, a selection, or a folder with everything in it; on Linux and macOS the permissions. **Details**: everything stored in the file (camera, author, length, pages…). **Security**, **Checksums** (CRC-32, MD5, SHA-1, SHA-256, SHA-512, with comparison) and **In use**. *Unblock* removes the mark of downloaded files |
 | Windows menu | Right-click → *More options (Windows menu)* or Shift+F10 for the full Explorer menu (7-Zip, Git, …) |
 | Folder sizes | Right-click a folder → *Calculate size*, or *More → Calculate folder sizes* for the whole listing |
 
@@ -39,7 +45,20 @@ The **History** tab lists every change. **Undo** (or Ctrl+Z for the latest) is o
 
 ## Views
 
-*View* menu or Ctrl+Shift+1/2/3: **Details** (sortable, resizable columns — drag the header dividers), **List** (compact), **Grid** (thumbnails for photos, videos and PDFs). Sort from the column headers or the *Sort* menu. Ctrl+H shows hidden files (dimmed). The filter box (Ctrl+Shift+F) narrows the current folder as you type.
+*View* and *Sort* work on every page, including Home, Settings, Storage and the Recycle Bin. In folders, *View* (or Ctrl+Shift+1/2/3) offers **Details**, **List** and icons in four sizes; Ctrl+H shows hidden files (dimmed).
+
+**Columns.** Right-click a column header to choose from 18 columns (dates, type, size, dimensions, length, artist, tags, Git status…), drag headers to reorder them and their edges to resize; double-click an edge to fit. Click a header to sort, again to reverse; **Shift+click adds a second key**. The arrow in a header opens a menu as in Excel: sort, group, or **show only** certain values — several types, sizes or dates at once. *Sort → Group by* puts titles between the groups.
+
+**Filter** (Ctrl+Shift+F) narrows the list as you type, and finds matches in **all subfolders** as well. The folder button in the box switches subfolders off. The typed filters of the search work here too: `*.png`, `size:>10mb`, `modified:<7d`, `tag:blue`.
+
+**Notes.** Right-click empty space → *Add a note to this folder* — it is shown above the files. Only Cairn knows it; nothing is written into the folder.
+
+**Git.** In a Git repository, changed (M) and new (N) files are marked and the status bar shows the branch. Cairn only reads; switch it off in *Settings → Behaviour*.
+
+## Tidy up, compare
+
+* **Tidy up this folder** (right-click empty space, or *More*) moves loose files into folders by kind, month, year, type or first letter. You see the plan first, and Ctrl+Z undoes it.
+* **Compare the two panes** (*More*, split view open) lists what exists only on one side or differs — by size and date, or by contents — and can update one side, both, or make the right side equal to the left. Replaced and removed files go to the Recycle Bin.
 
 ## Preview pane (Alt+P)
 
@@ -53,14 +72,15 @@ Shows the selected item without opening it:
 | Fonts | A sample in several sizes |
 | Pictures, SVG | Zoom and pan |
 | Text and code | Line numbers and colours, up to 200 MB (change the limit in *Settings → Previews*) |
-| ZIP-family archives | Their contents |
+| Archives (ZIP, 7z, RAR, TAR…) | Their contents |
+| Old Word, Excel and PowerPoint files (.doc, .xls, .ppt) | Pages, sheets and slides, without Office |
 | Anything else | The system's thumbnail and details, or the bytes (hex) |
 
 * **Scroll** with the wheel, the scrollbar, by dragging a page, or with the arrow keys, Page Up/Down, Home and End after clicking the preview.
 * **Go to** a page, slide, line or row: type its number in the box below the document and press Enter (Ctrl+G).
 * **Find** (the magnifier, or Ctrl+Alt+F): matches are highlighted as you type; Enter or the arrows go through them, Esc closes.
 * **Zoom** with −/+ or Ctrl+mouse wheel. Click the percentage to switch between *Fit* and 100 %.
-* **Show exact layout** (Word, Excel, PowerPoint, OpenDocument): Cairn draws documents itself, quickly, but leaves out some things (charts and diagrams appear as labelled boxes, and lines may break elsewhere). This link asks your installed Office or LibreOffice for an exact copy and shows that. The file is opened read-only, with macros off, and isn't changed. The copy is kept in your temporary folder for up to a week, so it opens instantly next time.
+* **Show exact layout** (Word, Excel, PowerPoint, OpenDocument): Cairn draws documents itself, quickly, including charts, SmartArt and equations, but lines may break elsewhere and rare details are simplified. This link asks your installed Office or LibreOffice for an exact copy and shows that. The file is opened read-only, with macros off, and isn't changed. The copy is kept in your temporary folder for up to a week, so it opens instantly next time.
 * **‹/›** shows the source text of Markdown and web pages.
 
 The arrow in the header widens the pane; drag the divider for any width. Online-only cloud files aren't downloaded for a preview — open them to download.
@@ -69,9 +89,13 @@ The arrow in the header widens the pane; drag the divider for any width. Online-
 
 *Recycle Bin* in the sidebar (with the number of items) lists everything deleted from your drives, with its original location and when it was deleted. Select items and choose **Restore** (back to where they were; if something now has that name, the restored item gets a "(2)" name), **Delete permanently** (asks first) or **Empty Recycle Bin** (asks first). Filter and sort work as in any folder.
 
-## Archives (ZIP)
+## Archives
 
-Opening a .zip shows it like a folder (read-only). Open or preview files inside it directly; **Extract selected…** or **Extract all…** copies them into a new folder next to the archive (existing files are never overwritten).
+**ZIP, 7z, TAR (also .gz, .xz, .bz2, .zst) and RAR** open like folders. Open or preview files inside directly; **Extract selected**, **Extract all** (into a new folder next to the archive; nothing is overwritten) or **Extract to…**. In ZIP, 7z and TAR archives you can also paste files in, make folders, rename and delete. Every change is written to a new file first, so the archive is never left half-changed.
+
+Protected archives ask for their password; it is kept only until you close Cairn. RAR archives are read-only, and unpacking them uses the program that comes with Windows 11 and macOS, or 7-Zip or UnRAR if installed.
+
+**Compress…** (right-click) makes ZIP, 7z or TAR archives, ZIP and 7z also with a password (AES-256).
 
 ## Selecting with the mouse
 
@@ -90,9 +114,9 @@ invoice ext:pdf          size:>500mb          modified:<7d          modified:>1y
 type:image               *.log                "exact phrase"
 ```
 
-*Indexed locations* searches the folders you added in *Settings → Search & index* instantly; rebuild the index there whenever you like (it never runs on its own).
+**Save a search** with the star next to the search box: it appears in the sidebar and runs again with one click.
 
-**Whole-drive index:** *Settings → Search & index → Index whole drive…* reads the NTFS file table of the drive you're browsing and indexes every file name, usually within a minute. Windows asks for administrator approval for this one step (Cairn itself never runs as administrator). Rebuild it the same way when you want it fresh.
+*Indexed locations* searches the folders and drives you added in *Settings → Search & index* instantly, by name, size and date. *Index whole drive* lists every file on the drive you are browsing; this takes a few minutes once and needs no administrator approval. With *Keep the index up to date* on, new, renamed and deleted files appear within seconds — on NTFS drives also what changed while Cairn was closed. Nothing is indexed until you ask for it.
 
 ## Storage and duplicates
 
@@ -103,7 +127,7 @@ type:image               *.log                "exact phrase"
 ## Folder sizes, views and cloud files
 
 * Folder sizes appear in the Size column automatically on local drives (measured quietly in the background). Turn this off in *Settings → Behaviour*; on network and USB drives use *Calculate size*.
-* Each folder remembers its view (Details/List/Grid), sort order and column widths.
+* Each folder remembers its view, sort order, grouping and columns.
 * Files kept online by OneDrive (or another cloud service) show a blue cloud; files set to *Always keep on this device* show a green tick.
 
 ## Workspaces and sessions
@@ -119,6 +143,7 @@ The **Terminal** button or Ctrl+` opens a shell under the file panes, in the fol
 * **+** (Ctrl+Shift+T) opens another tab with your usual shell. Choose it with *Always start with …* in the same menu, or in *Settings → Terminal*.
 * Ctrl+Shift+PageDown/PageUp switch tabs; Ctrl+Shift+W or a middle-click closes one.
 * Drag to select text, then Ctrl+C or right-click copies it. Without a selection Ctrl+C interrupts the program and right-click pastes. Ctrl+V pastes. Ctrl+wheel changes the text size.
+* Full-screen programs (vim, htop, Midnight Commander…) get mouse clicks, drags and the wheel if they ask for them. Hold Shift to select text as usual.
 * The folder button types `cd` to the current folder in the right form for that shell (`/c/…` for Git Bash, `/mnt/c/…` for WSL).
 
 **Azure Cloud Shell** signs in through the Azure CLI (`az`). If you aren't signed in, press Enter in the tab and your browser opens. The account needs to have used Cloud Shell once at shell.azure.com.

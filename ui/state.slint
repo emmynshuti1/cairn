@@ -26,7 +26,11 @@ export struct FileRow {
     kind-label: string,
     size: string,
     modified: string,
-    created: string,
+    cells: [string],     // text of every column after the name
+    group: string,       // title of the group this row starts, if any
+    group-count: int,
+    tags: int,           // colour tags, one bit each
+    git: int,            // see columns::GIT in Rust
     folder: string,      // containing folder (search results)
     snippet: string,     // content-match snippet (search results)
     category: int,       // see Theme.category-color
@@ -36,6 +40,25 @@ export struct FileRow {
     dimmed: bool,        // hidden or cut
     focused: bool,       // keyboard cursor
     cloud: int,          // 0 not a cloud file, 1 online-only, 2 always kept on this device
+}
+
+// A column of the details view.
+export struct ColumnSpec {
+    id: int,
+    title: string,
+    width: length,
+    right: bool,
+    sort: int,          // 0 no, 1 ascending, 2 descending
+    level: int,         // 1 or 2 when sorted by two columns
+    filtered: bool,
+}
+
+// One line of the icon view; groups start on a new line.
+export struct GridLine {
+    start: int,
+    count: int,
+    group: string,
+    group-count: int,
 }
 
 export struct PaneState {
@@ -52,9 +75,17 @@ export struct PaneState {
     message: string,        // error or empty-state message for folder views
     message-is-error: bool,
     files: [FileRow],
+    grid-lines: [GridLine],
+    columns: [ColumnSpec],
     view: int,              // 0 details, 1 list, 2 grid
-    sort-col: int,          // 0 name, 1 modified, 2 type, 3 size, 4 created, 5 folder
-    sort-asc: bool,
+    grouped: bool,
+    total-headers: int,     // group titles in the whole list
+    focus-headers: int,     // group titles down to the focused row
+    focus-line: int,        // the same for the icon view
+    focus-line-headers: int,
+    archive-note: string,
+    note: string,           // the folder's note
+    git-branch: string,
     count: int,
     selected-count: int,
     status: string,
@@ -91,7 +122,14 @@ export struct WorkspaceInfo {
     detail: string,
 }
 
+export struct TagRow { name: string, index: int, count: int }
+
 export global HomeData {
+    in property <int> view;                      // 0 cards, 1 list, 2 large cards
+    in property <[PlaceItem]> quick-all;         // for the sidebar, not filtered
+    in property <[PlaceItem]> drives-found;      // for Home, filtered
+    in property <[WorkspaceInfo]> searches;
+    in property <[TagRow]> tags;
     in property <[PlaceItem]> quick;
     in property <[PlaceItem]> drives;
     in property <[PlaceItem]> bookmarks;
@@ -152,6 +190,7 @@ export struct StorageState {
     files: [SizeRow],
     types: [SizeRow],
     side-tab: int,
+    view: int,          // 0 map and lists, 1 map, 2 lists
     drive-text: string,
     drive-usage: float,
     has-data: bool,
@@ -166,6 +205,7 @@ export struct DupFile {
 }
 
 export struct DupGroup {
+    index: int,
     size: string,
     count: int,
     wasted: string,
@@ -180,11 +220,13 @@ export struct DupState {
     marked-count: int,
     marked-size: string,
     has-data: bool,
+    compact: bool,
 }
 
 export global PaneData {
     in property <PaneState> left;
     in property <PaneState> right;
+    in property <PaneState> picker;      // the list in the open/save dialog
     in property <SearchState> left-search;
     in property <SearchState> right-search;
     in property <StorageState> left-storage;
@@ -324,7 +366,10 @@ export struct HistoryRow {
     note: string,
 }
 
+export struct ShelfRow { name: string, path: string, category: int }
+
 export global OpsData {
+    in property <[ShelfRow]> shelf;
     in property <[JobRow]> jobs;
     in property <[HistoryRow]> history;
     in property <int> active-count;
@@ -358,6 +403,7 @@ export struct MenuEntry {
     enabled: bool,
     separator: bool,
     danger: bool,
+    dot: int,        // colour dot of a tag, 0 for none
 }
 
 export global Dialogs {
@@ -399,17 +445,6 @@ export global Dialogs {
     in property <string> rename-status;
     in property <bool> rename-ok;
 
-    // Properties
-    in property <bool> props-visible;
-    in property <string> props-name;
-    in property <int> props-category;
-    in property <[MetaRow]> props-general;
-    in property <[MetaRow]> props-security;
-    in-out property <bool> props-readonly;
-    in-out property <bool> props-hidden;
-    in property <bool> props-can-edit-attrs;
-    in-out property <int> props-tab;
-
     // Command palette
     in property <bool> palette-visible;
     in-out property <string> palette-query;
@@ -439,7 +474,177 @@ export global Dialogs {
     in property <string> drag-label;
 }
 
+// ---- Windows over the main window -------------------------------------------
+
+export global Overlays {
+    in property <bool> props-visible;
+    in property <bool> picker-visible;
+    in property <bool> newfile-visible;
+    in property <bool> tidy-visible;
+    in property <bool> compare-visible;
+    in property <bool> quick-visible;
+    out property <bool> any: props-visible || picker-visible || newfile-visible || tidy-visible || compare-visible || quick-visible || password-visible || pack-visible || locks-visible || note-visible || tagnames-visible;
+    callback escape();
+
+    // Password of an archive
+    in property <bool> password-visible;
+    in property <string> password-name;
+    in property <string> password-error;
+    callback password-result(ok: bool, text: string);
+
+    // Compress
+    in property <bool> pack-visible;
+    in property <string> pack-what;
+    in-out property <string> pack-name;
+    in-out property <string> pack-password;
+    in-out property <int> pack-format;
+    in property <string> pack-error;
+    in property <string> pack-target;      // name with its ending
+    in property <bool> pack-can-lock;
+    callback pack-changed();
+    callback pack-result(ok: bool);
+
+    // What's using a file
+    in-out property <bool> locks-visible;
+    in property <string> locks-title;
+    in property <string> locks-note;
+    in property <[MetaRow]> locks;
+
+    // Folder note
+    in property <bool> note-visible;
+    in property <string> note-folder;
+    in property <string> note-text;
+    callback note-result(ok: bool, text: string);
+
+    // Tag names
+    in property <bool> tagnames-visible;
+    in property <[string]> tag-names;
+    callback tag-renamed(index: int, name: string);
+}
+
+// The drop-down of a column header.
+export struct ColumnChoice { label: string, count: string, on: bool }
+export global ColumnMenu {
+    in property <bool> visible;
+    in property <string> title;
+    in property <string> up;
+    in property <string> down;
+    in property <int> sorted;           // 0 no, 1 ascending, 2 descending
+    in property <bool> grouped;
+    in property <bool> any;             // something is ticked
+    in property <[ColumnChoice]> choices;
+    in-out property <string> search;
+    in property <length> x;
+    in property <length> y;
+    callback action(act: string, label: string);
+}
+
+export struct AttrRow {
+    bit: int,
+    title: string,
+    hint: string,
+    state: int,     // 0 off, 1 on, 2 different for the chosen items
+    was: int,
+}
+
+export global PropsData {
+    in property <bool> many;
+    in property <string> title;
+    in property <int> category;
+    in property <bool> is-dir;
+    in property <bool> is-file;
+    in property <bool> can-rename;
+    in-out property <string> name;
+    in-out property <string> created;
+    in-out property <string> modified;
+    in-out property <string> accessed;
+    in property <bool> can-set-created;
+    in property <[AttrRow]> attributes;
+    in property <bool> has-mode;
+    in-out property <int> mode;
+    in-out property <bool> apply-inside;
+    in-out property <int> tags;
+    in property <[MetaRow]> general;
+    in property <[MetaRow]> details;
+    in property <[MetaRow]> security;
+    in property <[MetaRow]> checksums;
+    in property <float> checksum-progress: -1;
+    in-out property <string> expected;
+    in property <int> match-state;      // 0 nothing to compare, 1 equal, 2 different
+    in property <[MetaRow]> users;
+    in property <string> users-note;
+    in property <bool> blocked;
+    in property <string> origin;
+    in property <string> error;
+    in-out property <int> tab;
+    callback apply();
+    callback close();
+    callback action(act: string);
+    callback set-attribute(index: int, state: int);
+    pure callback bit-set(value: int, bit: int) -> bool;
+    pure callback bit-toggle(value: int, bit: int) -> int;
+    pure callback mode-text(mode: int) -> string;
+}
+
+// Cairn's dialog for opening and saving.
+export global PickerData {
+    in property <string> title;
+    in property <string> ok;
+    in property <bool> folders-only;
+    in property <bool> saving;
+    in property <bool> multiple;
+    in property <bool> alone;           // started with --pick
+    in property <[string]> types;
+    in-out property <int> type-index;
+    in-out property <string> name;
+    in property <int> name-select;
+    in property <string> error;
+    callback action(act: string);
+}
+
+export struct NewType { label: string, ext: string, group: string, category: int }
+export global NewFileData {
+    in property <[NewType]> types;
+    in-out property <int> selected;
+    in-out property <string> name;
+    in-out property <string> filter;
+    in-out property <bool> any-ext;
+    in-out property <bool> open-after;
+    in property <string> folder;
+    in property <string> result;
+    in property <string> error;
+    callback action(act: string);
+    pure callback hit(filter: string, text: string) -> bool;
+}
+
+export struct TidyRow { folder: string, count: string, sample: string, exists: bool }
+export global TidyData {
+    in property <string> folder;
+    in property <[string]> ways;
+    in-out property <int> way;
+    in-out property <bool> keep-recent;
+    in property <[TidyRow]> rows;
+    in property <int> count;
+    in property <string> summary;
+    callback action(act: string);
+}
+
+export struct CompareRow { name: string, is-dir: bool, left: string, right: string, diff: int }
+export global CompareData {
+    in property <string> left;
+    in property <string> right;
+    in property <bool> running;
+    in property <bool> identical;
+    in property <string> status;
+    in property <[CompareRow]> rows;
+    in-out property <int> tab;          // 0 differences, 1 only left, 2 only right, 3 changed, 4 same
+    in-out property <bool> deep;
+    callback action(act: string);
+}
+
 // ---- Settings -------------------------------------------------------------
+
+export struct SettingHit { title: string, detail: string, section: int }
 
 // A colour theme in the gallery.
 export struct ThemeCard {
@@ -474,6 +679,11 @@ export struct ShortcutRow {
 }
 
 export global Prefs {
+    in-out property <bool> deep-filter: true;
+    in-out property <bool> git-status: true;
+    in-out property <bool> index-live: true;
+    in property <bool> finding;
+    in property <[SettingHit]> found;
     in-out property <int> theme;              // 0 system, 1 light, 2 dark
     in-out property <bool> compact;
     // Personalize
@@ -563,16 +773,8 @@ export global LayoutData {
     in-out property <float> split-ratio: 0.5;
     in-out property <bool> sidebar-visible: true;
     in-out property <bool> preview-visible: false;
-    in-out property <length> col-name: 320px;
-    in-out property <length> col-modified: 150px;
-    in-out property <length> col-type: 130px;
-    in-out property <length> col-size: 90px;
-    in-out property <length> col-created: 150px;
-    in-out property <length> col-folder: 260px;
-    in-out property <bool> show-created: false;
     // Icon size in the grid view, and how many columns fit (set by the view).
     in-out property <length> grid-icon: 72px;
-    in-out property <int> grid-cols: 6;
 }
 
 // ---- Callbacks into Rust --------------------------------------------------
@@ -610,15 +812,23 @@ export global Bridge {
     callback row-context(pane: int, row: int, x: length, y: length);
     callback background-context(pane: int, x: length, y: length);
     callback background-clicked(pane: int);
-    callback sort-by(pane: int, column: int);
+    callback sort-by(pane: int, column: int, add: bool);
+    callback column-width(pane: int, column: int, width: length, done: bool);
+    callback column-moved(pane: int, column: int, dx: length);
+    callback column-fit(pane: int, column: int);
+    callback column-menu(pane: int, column: int, x: length, y: length);
+    callback header-menu(pane: int, column: int, x: length, y: length);
+    callback grid-cols-changed(pane: int, cols: int);
     callback set-view(pane: int, view: int);
     callback icon-size-step(direction: int);
     callback filter-changed(pane: int, text: string);
+    callback filter-accepted(pane: int, text: string);
+    callback filter-deep(pane: int, on: bool);
     callback rename-commit(pane: int, text: string);
     callback rename-cancel(pane: int);
     callback lasso-begin(pane: int, additive: bool);
-    callback lasso-rows(pane: int, first: int, last: int);
-    callback lasso-grid(pane: int, row0: int, row1: int, col0: int, col1: int, cols: int);
+    callback lasso-band(pane: int, y0: length, y1: length, row-h: length, head-h: length);
+    callback lasso-grid(pane: int, y0: length, y1: length, col0: int, col1: int, tile-h: length, head-h: length);
     callback lasso-end(pane: int);
 
     // Drag and drop
@@ -634,6 +844,9 @@ export global Bridge {
     callback open-workspace(name: string);
     callback open-recent(path: string);
     callback analyze(path: string);
+    callback open-tag(index: int);
+    callback open-search(name: string);
+    callback shelf-remove(index: int);
 
     // Search
     callback search-run(pane: int, state: SearchState);
@@ -686,9 +899,6 @@ export global Bridge {
     callback conflict-result(choice: int);    // 0 skip, 1 keep both, 2 replace, 3 cancel job
     callback rename-dialog-changed();
     callback rename-dialog-result(ok: bool);
-    callback props-apply();
-    callback props-native();
-    callback props-close();
     callback palette-changed(text: string);
     callback palette-run(index: int);
     callback palette-close();
@@ -750,4 +960,12 @@ export global FocusRequest {
     in-out property <int> address-pane;
     in-out property <int> filter-token;
     in-out property <int> search-token;
+    // The address bar or filter box being typed in, and where it is: a click
+    // anywhere else ends the typing (see leave_field in Rust).
+    in-out property <bool> field-active;
+    in-out property <length> field-x;
+    in-out property <length> field-y;
+    in-out property <length> field-w;
+    in-out property <length> field-h;
+    in-out property <int> leave-token;
 }

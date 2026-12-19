@@ -11,43 +11,30 @@ use std::rc::Rc;
 
 use slint::{Image, Model, ModelNotify, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString};
 
+use cairn::fs::columns::{self, Col};
 use cairn::fs::entry::{Category, Entry};
 use cairn::preview::RgbaImage;
-use cairn::util::{format_datetime, format_size, natural_cmp};
+use cairn::search::query::Query;
+use cairn::util::{format_datetime, format_size};
 
-use crate::FileRow;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SortCol {
-    Name = 0,
-    Modified = 1,
-    Type = 2,
-    Size = 3,
-    Created = 4,
-    Folder = 5,
-}
-
-impl SortCol {
-    pub fn from_i32(v: i32) -> SortCol {
-        match v {
-            1 => SortCol::Modified,
-            2 => SortCol::Type,
-            3 => SortCol::Size,
-            4 => SortCol::Created,
-            5 => SortCol::Folder,
-            _ => SortCol::Name,
-        }
-    }
-}
+use crate::{FileRow, GridLine};
 
 #[derive(Clone)]
 pub struct ViewOptions {
-    pub sort: SortCol,
-    pub asc: bool,
+    /// Sort columns with their direction (true = ascending), main one first.
+    pub sort: Vec<(Col, bool)>,
+    /// Items are shown in groups of this column.
+    pub group: Option<Col>,
+    /// Groups ticked in a column's drop-down; a column without an entry
+    /// isn't filtered.
+    pub picks: HashMap<Col, HashSet<String>>,
+    /// Only files with these extensions (none at all for an empty list).
+    pub only: Option<Vec<String>>,
     pub folders_first: bool,
     pub show_hidden: bool,
     pub show_extensions: bool,
-    pub filter: String,
+    /// What was typed in the filter box.
+    pub filter: Option<Query>,
     pub search_mode: bool,
     /// Search results show folders relative to this root.
     pub root: Option<PathBuf>,
@@ -56,6 +43,9 @@ pub struct ViewOptions {
     /// Grid view requests thumbnails; list views request icons only when
     /// system icons are enabled.
     pub thumbs: ThumbWant,
+    /// Columns shown in the details view.
+    pub columns: Vec<Col>,
+    pub tag_names: Rc<Vec<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,13 +57,33 @@ pub enum ThumbWant {
 
 impl Default for ViewOptions {
     fn default() -> Self {
-        ViewOptions { sort: SortCol::Name, asc: true, folders_first: true, show_hidden: false, show_extensions: true, filter: String::new(), search_mode: false, root: None, system_icons: false, thumbs: ThumbWant::None }
+        ViewOptions {
+            sort: vec![(Col::Name, true)],
+            group: None,
+            picks: HashMap::new(),
+            only: None,
+            folders_first: true,
+            show_hidden: false,
+            show_extensions: true,
+            filter: None,
+            search_mode: false,
+            root: None,
+            system_icons: false,
+            thumbs: ThumbWant::None,
+            columns: columns::default_layout().into_iter().map(|c| c.0).collect(),
+            tag_names: Rc::new(Vec::new()),
+        }
     }
 }
 
 pub struct FileListModel {
     entries: RefCell<Vec<Entry>>,
     view: RefCell<Vec<usize>>,
+    /// First row of each group with its title (empty when not grouped).
+    groups: RefCell<Vec<(usize, String)>>,
+    grid: RefCell<Vec<GridLine>>,
+    grid_cols: Cell<usize>,
+    grid_notify: ModelNotify,
     selected: RefCell<HashSet<usize>>,
     focus: Cell<Option<usize>>,
     anchor: Cell<Option<usize>>,
@@ -90,6 +100,10 @@ impl FileListModel {
         Rc::new(FileListModel {
             entries: RefCell::new(Vec::new()),
             view: RefCell::new(Vec::new()),
+            groups: RefCell::new(Vec::new()),
+            grid: RefCell::new(Vec::new()),
+            grid_cols: Cell::new(1),
+            grid_notify: ModelNotify::default(),
             selected: RefCell::new(HashSet::new()),
             focus: Cell::new(None),
             anchor: Cell::new(None),
@@ -132,10 +146,20 @@ impl FileListModel {
         self.notify.reset();
     }
 
+    /// Removes entries, keeping selection and focus of the others.
+    pub fn retain(&self, keep: impl Fn(&Entry) -> bool) {
+        let all = self.entries.take();
+        let kept: Vec<Entry> = all.iter().filter(|e| keep(e)).cloned().collect();
+        *self.entries.borrow_mut() = all;
+        if kept.len() < self.entries.borrow().len() {
+            self.set_entries(kept, &[]);
+        }
+    }
+
     pub fn clear(&self) {
         self.entries.borrow_mut().clear();
         self.selected.borrow_mut().clear();
-        self.view.borrow_mut().clear();
+        self.rebuild_view();
         self.focus.set(None);
         self.anchor.set(None);
         self.notify.reset();
@@ -147,6 +171,10 @@ impl FileListModel {
         self.rebuild_view();
         self.focus.set(focused.and_then(|ei| self.view.borrow().iter().position(|&x| x == ei)));
         self.notify.reset();
+    }
+
+    pub fn set_only(&self, exts: Option<Vec<String>>) {
+        self.set_options(|o| o.only = exts);
     }
 
     pub fn set_cut(&self, paths: HashSet<PathBuf>) {
@@ -208,43 +236,199 @@ impl FileListModel {
         self.entries.borrow().clone()
     }
 
+    /// Changes entries in place (tags, Git state, details). `f` returns
+    /// whether it changed something. The order is kept unless the list is
+    /// sorted, grouped or filtered by one of `affected`.
+    pub fn update_entries(&self, affected: &[Col], mut f: impl FnMut(&mut Entry) -> bool) {
+        let changed: HashSet<usize> = self.entries.borrow_mut().iter_mut().enumerate().filter_map(|(i, e)| f(e).then_some(i)).collect();
+        if changed.is_empty() {
+            return;
+        }
+        let matters = {
+            let o = self.opts.borrow();
+            o.sort.iter().any(|(c, _)| affected.contains(c)) || o.group.is_some_and(|c| affected.contains(&c)) || affected.iter().any(|c| o.picks.contains_key(c)) || o.filter.as_ref().is_some_and(|q| !q.tags.is_empty())
+        };
+        if matters {
+            let focused = self.focused_entry_index();
+            self.rebuild_view();
+            self.focus.set(focused.and_then(|ei| self.view.borrow().iter().position(|&x| x == ei)));
+            self.notify.reset();
+            return;
+        }
+        let rows: Vec<usize> = self.view.borrow().iter().enumerate().filter(|(_, ei)| changed.contains(ei)).map(|(r, _)| r).collect();
+        rows.into_iter().for_each(|r| self.notify.row_changed(r));
+    }
+
+    fn passes(e: &Entry, o: &ViewOptions, now: std::time::SystemTime, skip: Option<Col>) -> bool {
+        (o.show_hidden || o.search_mode || !(e.is_hidden() || e.is_system()))
+            && o.filter.as_ref().is_none_or(|q| q.matches_entry(e))
+            && (e.is_dir || o.only.as_ref().is_none_or(|x| x.contains(&e.extension())))
+            && o.picks.iter().all(|(c, set)| Some(*c) == skip || set.contains(&columns::group(e, *c, now, &o.tag_names).1))
+    }
+
     fn rebuild_view(&self) {
         let opts = self.opts.borrow();
         let entries = self.entries.borrow();
-        let filter = opts.filter.to_lowercase();
-        let mut idx: Vec<usize> = (0..entries.len())
-            .filter(|&i| {
-                let e = &entries[i];
-                (opts.show_hidden || opts.search_mode || !(e.is_hidden() || e.is_system())) && (filter.is_empty() || e.name.to_lowercase().contains(&filter))
-            })
-            .collect();
-        let key_cmp = |a: &Entry, b: &Entry| -> std::cmp::Ordering {
-            use std::cmp::Ordering;
-            let primary = match opts.sort {
-                SortCol::Name => natural_cmp(&a.name, &b.name),
-                SortCol::Modified => a.modified.cmp(&b.modified),
-                SortCol::Created => a.created.cmp(&b.created),
-                SortCol::Size => a.effective_size().unwrap_or(0).cmp(&b.effective_size().unwrap_or(0)),
-                SortCol::Type => a.kind_label().to_lowercase().cmp(&b.kind_label().to_lowercase()),
-                SortCol::Folder => {
-                    let pa = a.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    let pb = b.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    pa.cmp(&pb)
-                }
-            };
-            let primary = if primary == Ordering::Equal && opts.sort != SortCol::Name { natural_cmp(&a.name, &b.name) } else { primary };
-            if opts.asc { primary } else { primary.reverse() }
+        let now = std::time::SystemTime::now();
+        let mut idx: Vec<usize> = (0..entries.len()).filter(|&i| Self::passes(&entries[i], &opts, now, None)).collect();
+        // Group keys are worked out once, not at every comparison.
+        let keys: HashMap<usize, (i32, String)> = match opts.group {
+            Some(c) => idx.iter().map(|&i| (i, columns::group(&entries[i], c, now, &opts.tag_names))).collect(),
+            None => HashMap::new(),
         };
+        let group_down = opts.group.is_some_and(|g| opts.sort.first().is_some_and(|(c, asc)| *c == g && !asc));
         idx.sort_by(|&a, &b| {
+            use std::cmp::Ordering;
             let (ea, eb) = (&entries[a], &entries[b]);
+            if opts.group.is_some() {
+                let (ka, kb) = (&keys[&a], &keys[&b]);
+                let o = ka.0.cmp(&kb.0).then_with(|| cairn::util::natural_cmp(&ka.1, &kb.1));
+                // Date groups count upwards into the past: newest first.
+                let dates = matches!(opts.group, Some(Col::Modified | Col::Created | Col::Accessed));
+                let o = if group_down != dates { o.reverse() } else { o };
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
             if opts.folders_first && ea.is_dir != eb.is_dir {
                 return eb.is_dir.cmp(&ea.is_dir);
             }
-            key_cmp(ea, eb)
+            for &(c, asc) in &opts.sort {
+                let o = columns::compare(ea, eb, c);
+                if o != Ordering::Equal {
+                    return if asc { o } else { o.reverse() };
+                }
+            }
+            columns::compare(ea, eb, Col::Name)
         });
+        let mut groups: Vec<(usize, String)> = Vec::new();
+        if opts.group.is_some() {
+            for (row, i) in idx.iter().enumerate() {
+                let label = &keys[i].1;
+                if groups.last().is_none_or(|(_, l)| l != label) {
+                    groups.push((row, label.clone()));
+                }
+            }
+        }
         drop(entries);
         drop(opts);
         *self.view.borrow_mut() = idx;
+        *self.groups.borrow_mut() = groups;
+        self.rebuild_grid();
+    }
+
+    /// Title of the group that starts at `row`, with its number of items.
+    fn group_at(&self, row: usize) -> Option<(String, usize)> {
+        let groups = self.groups.borrow();
+        let i = groups.binary_search_by_key(&row, |g| g.0).ok()?;
+        let end = groups.get(i + 1).map(|g| g.0).unwrap_or(self.view.borrow().len());
+        Some((groups[i].1.clone(), end - row))
+    }
+
+    /// Number of group titles above `row`, its own included.
+    pub fn headers_until(&self, row: usize) -> usize {
+        self.groups.borrow().partition_point(|g| g.0 <= row)
+    }
+
+    /// Rows between two heights of the list (for rubber-band selection).
+    pub fn rows_between(&self, y0: f32, y1: f32, row_h: f32, head_h: f32) -> Vec<usize> {
+        let n = self.view.borrow().len();
+        let top = |r: usize| r as f32 * row_h + self.headers_until(r) as f32 * head_h;
+        let first = {
+            let (mut lo, mut hi) = (0, n);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if top(mid) + row_h <= y0 { lo = mid + 1 } else { hi = mid }
+            }
+            lo
+        };
+        (first..n).take_while(|&r| top(r) < y1).collect()
+    }
+
+    /// The choices of a column's drop-down: (label, number of items, ticked).
+    /// Items left out by this column's own ticks are still counted.
+    pub fn group_choices(&self, c: Col) -> Vec<(String, usize, bool)> {
+        let o = self.opts.borrow();
+        let now = std::time::SystemTime::now();
+        let mut found: HashMap<(i32, String), usize> = HashMap::new();
+        for e in self.entries.borrow().iter().filter(|e| Self::passes(e, &o, now, Some(c))) {
+            *found.entry(columns::group(e, c, now, &o.tag_names)).or_default() += 1;
+        }
+        let mut v: Vec<_> = found.into_iter().collect();
+        v.sort_by(|a, b| a.0.0.cmp(&b.0.0).then_with(|| cairn::util::natural_cmp(&a.0.1, &b.0.1)));
+        v.into_iter().map(|((_, label), n)| { let on = o.picks.get(&c).is_some_and(|p| p.contains(&label)); (label, n, on) }).collect()
+    }
+
+    /// The longest text of a column among the first few thousand rows.
+    pub fn longest(&self, c: Col) -> usize {
+        let o = self.opts.borrow();
+        let entries = self.entries.borrow();
+        self.view.borrow().iter().take(5000).map(|&i| columns::text(&entries[i], c, &o.tag_names).chars().count()).max().unwrap_or(0)
+    }
+
+    // ---- grid lines ---------------------------------------------------------
+
+    pub fn set_grid_cols(&self, cols: usize) {
+        if self.grid_cols.replace(cols.max(1)) != cols.max(1) {
+            self.rebuild_grid();
+        }
+    }
+
+    /// The grid is drawn line by line; groups start on a new line.
+    fn rebuild_grid(&self) {
+        let n = self.view.borrow().len();
+        let cols = self.grid_cols.get().max(1);
+        let mut starts: Vec<usize> = self.groups.borrow().iter().map(|g| g.0).collect();
+        if starts.is_empty() {
+            starts.push(0);
+        }
+        let mut lines = Vec::new();
+        for (i, &s) in starts.iter().enumerate() {
+            let end = starts.get(i + 1).copied().unwrap_or(n);
+            let mut at = s;
+            while at < end {
+                let head = if at == s { self.group_at(s) } else { None };
+                let (title, size) = head.unwrap_or_default();
+                lines.push(GridLine { start: at as i32, count: (end - at).min(cols) as i32, group: title.into(), group_count: size as i32 });
+                at += cols;
+            }
+        }
+        *self.grid.borrow_mut() = lines;
+        self.grid_notify.reset();
+    }
+
+    fn grid_line_of(&self, row: usize) -> usize {
+        self.grid.borrow().partition_point(|l| l.start as usize <= row).saturating_sub(1)
+    }
+
+    /// The item above or below `row` in the grid.
+    pub fn grid_step(&self, row: usize, down: bool) -> usize {
+        let line = self.grid_line_of(row);
+        let grid = self.grid.borrow();
+        let Some(cur) = grid.get(line) else { return row };
+        let x = row - cur.start as usize;
+        let next = if down { grid.get(line + 1) } else { line.checked_sub(1).and_then(|l| grid.get(l)) };
+        next.map(|l| l.start as usize + x.min(l.count as usize - 1)).unwrap_or(row)
+    }
+
+    /// (lines, group titles) above the line of `row`, for scrolling to it.
+    pub fn grid_position(&self, row: usize) -> (usize, usize) {
+        let line = self.grid_line_of(row);
+        (line, self.grid.borrow().iter().take(line).filter(|l| !l.group.is_empty()).count())
+    }
+
+    /// Items in a rectangle of the grid: heights in pixels, columns by number.
+    pub fn grid_between(&self, y0: f32, y1: f32, c0: usize, c1: usize, tile_h: f32, head_h: f32) -> Vec<usize> {
+        let mut y = 0.0;
+        let mut out = Vec::new();
+        for l in self.grid.borrow().iter() {
+            let top = y + if l.group.is_empty() { 0.0 } else { head_h };
+            y = top + tile_h;
+            if y > y0 && top < y1 {
+                out.extend((c0..=c1).filter(|c| *c < l.count as usize).map(|c| l.start as usize + c));
+            }
+        }
+        out
     }
 
     // ---- selection ----------------------------------------------------------
@@ -491,11 +675,7 @@ impl Model for FileListModel {
         } else {
             e.name.clone()
         };
-        let size = if e.is_dir {
-            e.dir_size.map(format_size).unwrap_or_default()
-        } else {
-            format_size(e.size)
-        };
+        let size = e.effective_size().map(format_size).unwrap_or_default();
         let grid = opts.thumbs == ThumbWant::Thumbnails;
         let mut thumb = if grid && wants_thumbnail(e.category) { self.thumbs.get_or_request(&e.path, ThumbKind::Thumbnail) } else { Image::default() };
         // Programs and shortcuts always show their own icon; everything else
@@ -505,22 +685,33 @@ impl Model for FileListModel {
         }
         let folder = if let Some(f) = &e.display_folder {
             f.clone()
-        } else if opts.search_mode {
+        } else if opts.search_mode || opts.root.is_some() {
             let parent = e.path.parent().unwrap_or(Path::new(""));
             match opts.root.as_deref().and_then(|r| parent.strip_prefix(r).ok()) {
-                Some(rel) if rel.as_os_str().is_empty() => "(search folder)".to_string(),
-                Some(rel) => format!("…\\{}", rel.display()),
+                Some(rel) if rel.as_os_str().is_empty() => "(this folder)".to_string(),
+                Some(rel) => rel.display().to_string(),
                 None => parent.to_string_lossy().to_string(),
             }
         } else {
             String::new()
         };
+        let cells: Vec<SharedString> = opts
+            .columns
+            .iter()
+            .skip(1)
+            .map(|c| if *c == Col::Folder { folder.as_str().into() } else { columns::text(e, *c, &opts.tag_names).into() })
+            .collect();
+        let (group, group_count) = self.group_at(row).unwrap_or_default();
         Some(FileRow {
+            cells: crate::app::vec_model(cells),
+            group: group.into(),
+            group_count: group_count as i32,
+            tags: e.tags as i32,
+            git: e.git as i32,
             name: SharedString::from(name),
             kind_label: e.kind_label().into(),
             size: size.into(),
             modified: format_datetime(e.modified).into(),
-            created: format_datetime(e.created).into(),
             folder: folder.into(),
             snippet: e.snippet.as_str().into(),
             category: e.category.as_i32(),
@@ -535,6 +726,22 @@ impl Model for FileListModel {
 
     fn model_tracker(&self) -> &dyn ModelTracker {
         &self.notify
+    }
+}
+
+/// The grid's lines as a Slint model.
+pub struct GridModel(pub Rc<FileListModel>);
+
+impl Model for GridModel {
+    type Data = GridLine;
+    fn row_count(&self) -> usize {
+        self.0.grid.borrow().len()
+    }
+    fn row_data(&self, row: usize) -> Option<GridLine> {
+        self.0.grid.borrow().get(row).cloned()
+    }
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.0.grid_notify
     }
 }
 

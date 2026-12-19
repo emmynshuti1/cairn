@@ -9,8 +9,12 @@ use roxmltree::{Document, Node};
 use super::ooxml::*;
 use super::scene::Rgb;
 
-pub const MAX_ROWS: usize = 20_000;
-pub const MAX_COLS: usize = 256;
+/// As many as Excel itself allows…
+pub const MAX_ROWS: usize = 1_048_576;
+pub const MAX_COLS: usize = 16_384;
+/// …but together no more than this, to spare the computer's memory.
+pub const MAX_CELLS: usize = 4_000_000;
+const PART_LIMIT: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum HAlign {
@@ -34,7 +38,7 @@ pub struct CellStyle {
     pub wrap: bool,
     /// top, right, bottom, left
     pub borders: [Option<Rgb>; 4],
-    format: String,
+    pub(super) format: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -118,13 +122,13 @@ fn colour(n: Option<Node>, theme: &Theme) -> Option<Rgb> {
     Some(if tint < 0.0 { with_hsl(base, |h, s, l| (h, s, l * (1.0 + tint))) } else if tint > 0.0 { with_hsl(base, |h, s, l| (h, s, l * (1.0 - tint) + tint)) } else { base })
 }
 
-const INDEXED: [Rgb; 64] = [
+pub(super) const INDEXED: [Rgb; 64] = [
     0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF, 0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF, 0x800000, 0x008000, 0x000080, 0x808000, 0x800080, 0x008080,
     0xC0C0C0, 0x808080, 0x9999FF, 0x993366, 0xFFFFCC, 0xCCFFFF, 0x660066, 0xFF8080, 0x0066CC, 0xCCCCFF, 0x000080, 0xFF00FF, 0xFFFF00, 0x00FFFF, 0x800080, 0x800000, 0x008080, 0x0000FF, 0x00CCFF, 0xCCFFFF, 0xCCFFCC, 0xFFFF99,
     0x99CCFF, 0xFF99CC, 0xCC99FF, 0xFFCC99, 0x3366FF, 0x33CCCC, 0x99CC00, 0xFFCC00, 0xFF9900, 0xFF6600, 0x666699, 0x969696, 0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366, 0x333399, 0x333333,
 ];
 
-fn builtin_format(id: u32) -> &'static str {
+pub(super) fn builtin_format(id: u32) -> &'static str {
     match id {
         1 => "0",
         2 => "0.00",
@@ -153,6 +157,47 @@ fn builtin_format(id: u32) -> &'static str {
     }
 }
 
+/// Reads a long list (rows, texts) piece by piece, so that huge files don't
+/// need many times their size in memory. `list` is the element around the
+/// items; what stands around it is given back. None if the file is written
+/// in an unusual way and has to be read as a whole.
+fn in_pieces(xml: &str, list: &str, item: &str, mut each: impl FnMut(Node) -> bool) -> Option<String> {
+    let open = xml.find(&format!("<{list}"))?;
+    let from = open + xml[open..].find('>')? + 1;
+    let close = format!("</{list}>");
+    let end = if xml[..from].ends_with("/>") { from } else { from + xml[from..].rfind(&close)? };
+    // The names used in the items are declared at the top.
+    let root = xml.match_indices('<').map(|(i, _)| i).find(|i| !matches!(xml.as_bytes().get(i + 1), Some(b'?' | b'!')))?;
+    let head = &xml[root..root + xml[root..].find('>')? + 1];
+    let name = head[1..].split([' ', '>', '/', '\n', '\r', '\t']).next()?;
+    if name.contains(':') {
+        return None;
+    }
+    let (body, start) = (&xml[from..end], [format!("<{item} "), format!("<{item}>"), format!("<{item}/")]);
+    let mut at = 0;
+    while at < body.len() {
+        let mut to = body.len();
+        if at + 1_000_000 < to {
+            let mut k = at + 1_000_000;
+            while !body.is_char_boundary(k) {
+                k += 1;
+            }
+            to = start.iter().filter_map(|t| body[k..].find(t.as_str())).min().map_or(to, |i| k + i);
+        }
+        let piece = format!("{}{}</{name}>", head.trim_end_matches("/>").trim_end_matches('>').to_string() + ">", &body[at..to]);
+        let doc = Document::parse(&piece).ok()?;
+        for n in doc.root_element().children().filter(|n| n.is_element() && n.tag_name().name() == item) {
+            if !each(n) {
+                at = body.len();
+                break;
+            }
+        }
+        at = at.max(to);
+    }
+    let rest = if end == from { &xml[end..] } else { &xml[end + close.len()..] };
+    Some(format!("{}{rest}", &xml[..open]))
+}
+
 impl Workbook {
     pub fn open(path: &Path) -> Result<Workbook, String> {
         let pkg = Package::open(path)?;
@@ -177,14 +222,17 @@ impl Workbook {
             return Err("This workbook has no worksheets.".into());
         }
         let part = |kind: &str| rels.values().find(|(_, k)| k == kind).and_then(|(p, _)| pkg.text(p));
-        if let Some(x) = part("sharedStrings") {
-            if let Ok(d) = Document::parse(&x) {
-                wb.shared = d
-                    .root_element()
-                    .kids("si")
-                    // Phonetic hints (rPh) aren't part of the text.
-                    .map(|si| si.descendants().filter(|n| n.is_element() && n.tag_name().name() == "t" && n.parent().is_none_or(|p| p.tag_name().name() != "rPh")).filter_map(|n| n.text()).collect())
-                    .collect();
+        if let Some(x) = rels.values().find(|(_, k)| k == "sharedStrings").and_then(|(p, _)| pkg.text_up_to(p, PART_LIMIT)) {
+            // Phonetic hints (rPh) aren't part of the text.
+            let text = |si: Node| -> String { si.descendants().filter(|n| n.is_element() && n.tag_name().name() == "t" && n.parent().is_none_or(|p| p.tag_name().name() != "rPh")).filter_map(|n| n.text()).collect() };
+            let done = in_pieces(&x, "sst", "si", |si| {
+                wb.shared.push(text(si));
+                true
+            });
+            if done.is_none() {
+                if let Ok(d) = Document::parse(&x) {
+                    wb.shared = d.root_element().kids("si").map(text).collect();
+                }
             }
         }
         let theme = part("theme").map(|t| Theme::parse(&t)).unwrap_or_default();
@@ -247,49 +295,70 @@ impl Workbook {
     pub fn sheet(&self, path: &Path, index: usize) -> Result<Sheet, String> {
         let pkg = Package::open(path)?;
         let part = self.parts.get(index).ok_or("No such sheet.")?;
-        let xml = pkg.text(part).ok_or("This sheet can't be read.")?;
+        let xml = pkg.text_up_to(part, PART_LIMIT).ok_or("This sheet can't be read.")?;
+        let mut rows: Vec<SheetRow> = Vec::new();
+        let (mut ncols, mut cells, mut truncated) = (0usize, 0usize, false);
+        // Rows without a height of their own get the sheet's below.
+        let mut row = |r: Node| -> bool {
+            let ri = r.num("r").map(|v| (v as usize).max(1) - 1).unwrap_or(rows.len());
+            if ri >= MAX_ROWS || cells >= MAX_CELLS {
+                truncated = true;
+                return false;
+            }
+            while rows.len() <= ri {
+                rows.push(SheetRow { height: -1.0, cells: vec![] });
+            }
+            let hidden = matches!(r.att("hidden"), Some("1" | "true"));
+            rows[ri].height = if hidden { 0.0 } else { r.num("ht").map(|h| h * 4.0 / 3.0).unwrap_or(-1.0) };
+            let row = &mut rows[ri].cells;
+            for c in r.kids("c") {
+                let ci = c.att("r").and_then(cell_ref).map(|x| x.1).unwrap_or(row.len());
+                if ci >= MAX_COLS {
+                    continue;
+                }
+                let cell = self.cell(c);
+                let shows = !cell.text.is_empty() || self.styles.get(cell.style as usize).is_some_and(|st| st.fill.is_some() || st.borders.iter().any(|b| b.is_some()));
+                if !shows && ci >= row.len() {
+                    continue; // nothing to see: no need to remember it
+                }
+                while row.len() <= ci {
+                    row.push(SheetCell { style: u32::MAX, ..Default::default() });
+                }
+                row[ci] = cell;
+                if shows {
+                    ncols = ncols.max(ci + 1);
+                }
+            }
+            row.shrink_to_fit();
+            cells += row.len();
+            true
+        };
+        let xml = match in_pieces(&xml, "sheetData", "row", &mut row) {
+            Some(rest) => rest,
+            None => {
+                let doc = Document::parse(&xml).map_err(|_| "This sheet is damaged.")?;
+                for r in doc.root_element().child("sheetData").map(|d| d.kids("row")).into_iter().flatten() {
+                    if !row(r) {
+                        break;
+                    }
+                }
+                xml
+            }
+        };
         let doc = Document::parse(&xml).map_err(|_| "This sheet is damaged.")?;
         let root = doc.root_element();
         let fmt = root.child("sheetFormatPr");
         let px = |chars: f32| (chars * 7.0 + 5.0).clamp(0.0, 1800.0);
         let default_w = fmt.and_then(|f| f.num("defaultColWidth")).map(px).unwrap_or(DEFAULT_WIDTH);
         let default_h = fmt.and_then(|f| f.num("defaultRowHeight")).map(|h| h * 4.0 / 3.0).unwrap_or(DEFAULT_HEIGHT).max(8.0);
-        let mut s = Sheet { name: self.names.get(index).cloned().unwrap_or_default(), show_grid: root.child("sheetViews").and_then(|v| v.child("sheetView")).and_then(|v| v.att("showGridLines")) != Some("0"), ..Default::default() };
+        rows.iter_mut().filter(|r| r.height < 0.0).for_each(|r| r.height = default_h);
+        let mut s = Sheet { name: self.names.get(index).cloned().unwrap_or_default(), show_grid: root.child("sheetViews").and_then(|v| v.child("sheetView")).and_then(|v| v.att("showGridLines")) != Some("0"), rows, truncated, ..Default::default() };
         let mut widths: Vec<f32> = vec![default_w; MAX_COLS];
         for c in root.child("cols").map(|c| c.kids("col").collect::<Vec<_>>()).unwrap_or_default() {
             let (a, b) = (c.num("min").unwrap_or(1.0) as usize, c.num("max").unwrap_or(1.0) as usize);
             let w = if matches!(c.att("hidden"), Some("1" | "true")) { 0.0 } else { c.num("width").map(px).unwrap_or(default_w) };
             for i in a.max(1)..=b.min(MAX_COLS) {
                 widths[i - 1] = w;
-            }
-        }
-        let mut ncols = 0;
-        for r in root.child("sheetData").map(|d| d.kids("row")).into_iter().flatten() {
-            let ri = r.num("r").map(|v| v as usize - 1).unwrap_or(s.rows.len());
-            if ri >= MAX_ROWS {
-                s.truncated = true;
-                break;
-            }
-            while s.rows.len() <= ri {
-                s.rows.push(SheetRow { height: default_h, cells: vec![] });
-            }
-            let hidden = matches!(r.att("hidden"), Some("1" | "true"));
-            s.rows[ri].height = if hidden { 0.0 } else { r.num("ht").map(|h| h * 4.0 / 3.0).unwrap_or(default_h) };
-            for c in r.kids("c") {
-                let ci = c.att("r").and_then(cell_ref).map(|x| x.1).unwrap_or(s.rows[ri].cells.len());
-                if ci >= MAX_COLS {
-                    continue;
-                }
-                let cell = self.cell(c);
-                let row = &mut s.rows[ri].cells;
-                while row.len() <= ci {
-                    row.push(SheetCell { style: u32::MAX, ..Default::default() });
-                }
-                let shows = !cell.text.is_empty() || self.styles.get(cell.style as usize).is_some_and(|st| st.fill.is_some() || st.borders.iter().any(|b| b.is_some()));
-                row[ci] = cell;
-                if shows {
-                    ncols = ncols.max(ci + 1);
-                }
             }
         }
         for m in root.child("mergeCells").map(|m| m.kids("mergeCell").collect::<Vec<_>>()).unwrap_or_default() {
@@ -617,6 +686,28 @@ mod tests {
         assert_eq!(cell_ref("BC12"), Some((11, 54)));
         assert_eq!(col_name(54), "BC");
         assert_eq!(col_name(701), "ZZ");
+    }
+
+    #[test]
+    fn long_lists_are_read_in_pieces() {
+        let rows: String = (1..=30_000).map(|i| format!("<row r=\"{i}\" x14:d=\"1\"><c r=\"A{i}\"><v>{i}</v></c><c r=\"B{i}\" t=\"inlineStr\"><is><t>täxt {i}</t></is></c></row>")).collect();
+        let xml = format!("<?xml version=\"1.0\"?><!-- > --><worksheet xmlns=\"m\" xmlns:x14=\"y\"><cols/><sheetData>{rows}</sheetData><mergeCells/></worksheet>");
+        assert!(xml.len() > 2_000_000);
+        let (mut n, mut last) = (0, String::new());
+        let rest = in_pieces(&xml, "sheetData", "row", |r| {
+            n += 1;
+            last = r.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()).collect();
+            true
+        });
+        assert_eq!((n, last.as_str()), (30_000, "30000täxt 30000"));
+        let rest = rest.unwrap();
+        assert!(rest.ends_with("<cols/><mergeCells/></worksheet>"), "{rest}");
+        // Stops when told to; understands empty lists; leaves odd files alone.
+        let mut n = 0;
+        in_pieces(&xml, "sheetData", "row", |_| { n += 1; n < 10 });
+        assert_eq!(n, 10);
+        assert_eq!(in_pieces("<worksheet><sheetData/><x/></worksheet>", "sheetData", "row", |_| true).as_deref(), Some("<worksheet><x/></worksheet>"));
+        assert!(in_pieces("<a:worksheet><a:sheetData></a:sheetData></a:worksheet>", "sheetData", "row", |_| true).is_none());
     }
 
     #[test]

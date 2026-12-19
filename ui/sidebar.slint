@@ -5,7 +5,7 @@ import { Theme } from "theme.slint";
 import { TipArea } from "tooltip.slint";
 import { Icons } from "icons.slint";
 import { Glyph, SectionTitle, UsageBar } from "widgets.slint";
-import { HomeData, Bridge, PaneData, PlaceItem, TabKind, Prefs } from "state.slint";
+import { HomeData, Bridge, PaneData, PlaceItem, TabKind, Prefs, TagRow } from "state.slint";
 
 component SideItem inherits Rectangle {
     in property <string> label;
@@ -54,6 +54,34 @@ component SideItem inherits Rectangle {
             background: Theme.accent;
             bt := Text { text: root.badge; color: Theme.on-accent; font-size: 11px; font-weight: 600; }
         }
+    }
+}
+
+component SideTag inherits Rectangle {
+    in property <TagRow> tag;
+    visible: tag.count > 0;
+    height: tag.count > 0 ? Theme.sidebar-row : 0px;
+    border-radius: 6px * Theme.corner-scale;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: "Tag " + tag.name;
+    touch := TipArea {
+        tip: "Everything tagged \"" + root.tag.name + "\"";
+        mouse-cursor: pointer;
+        clicked => { Bridge.open-tag(root.tag.index); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                Bridge.place-context(root.tag.name, "tag-" + root.tag.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 12px;
+        Rectangle { width: 12px; height: 12px; y: (parent.height - self.height) / 2; border-radius: 6px; background: Theme.tag-color(root.tag.index + 1); }
+        Text { text: root.tag.name; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        Text { text: root.tag.count; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
     }
 }
 
@@ -128,7 +156,7 @@ export component Sidebar inherits Rectangle {
                 }
                 if Prefs.side-quick: Rectangle { height: 10px; }
                 if Prefs.side-quick: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "QUICK ACCESS"; } }
-                for q in Prefs.side-quick ? HomeData.quick : []: SideItem {
+                for q in Prefs.side-quick ? HomeData.quick-all : []: SideItem {
                     label: q.label;
                     icon: Icons.for-place(q.kind);
                     tint: Theme.category-color(0);
@@ -150,6 +178,21 @@ export component Sidebar inherits Rectangle {
                     context-kind: "workspace";
                     activated => { Bridge.open-workspace(w.name); }
                 }
+                if Prefs.side-workspaces && HomeData.searches.length > 0: Rectangle { height: 10px; }
+                if Prefs.side-workspaces && HomeData.searches.length > 0: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "SAVED SEARCHES"; } }
+                for q in Prefs.side-workspaces ? HomeData.searches : []: SideItem {
+                    label: q.name;
+                    hint: q.detail;
+                    icon: Icons.search;
+                    path: q.name;
+                    context-kind: "saved-search";
+                    activated => { Bridge.open-search(q.name); }
+                }
+                // Only tags that are in use take up room here.
+                property <int> tagged: (HomeData.tags[0].count > 0 ? 1 : 0) + (HomeData.tags[1].count > 0 ? 1 : 0) + (HomeData.tags[2].count > 0 ? 1 : 0) + (HomeData.tags[3].count > 0 ? 1 : 0) + (HomeData.tags[4].count > 0 ? 1 : 0) + (HomeData.tags[5].count > 0 ? 1 : 0) + (HomeData.tags[6].count > 0 ? 1 : 0);
+                if items.tagged > 0: Rectangle { height: 10px; }
+                if items.tagged > 0: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "TAGS"; } }
+                for t in HomeData.tags: SideTag { tag: t; }
                 Rectangle { height: 10px; }
                 if Prefs.side-tools: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "TOOLS"; } }
                 if Prefs.side-tools: SideItem { label: "Search"; hint: "Search this folder and its subfolders (Ctrl+F)"; icon: Icons.search; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.search); } }

@@ -22,6 +22,8 @@ pub struct MenuContext {
     pub kind: String,
     pub x: f32,
     pub y: f32,
+    /// A choice opened another menu in place of this one.
+    pub reopened: bool,
 }
 
 #[derive(Clone)]
@@ -32,25 +34,20 @@ pub enum PaletteAction {
     File(PathBuf),
 }
 
-fn item(id: &str, title: &str, shortcut: &str) -> MenuEntry {
-    MenuEntry { id: id.into(), title: title.into(), shortcut: shortcut.into(), enabled: true, separator: false, danger: false }
+pub fn item(id: &str, title: &str, shortcut: &str) -> MenuEntry {
+    MenuEntry { id: id.into(), title: title.into(), shortcut: shortcut.into(), enabled: true, separator: false, danger: false, dot: 0 }
 }
 
-fn sep() -> MenuEntry {
-    MenuEntry { id: SharedString::default(), title: SharedString::default(), shortcut: SharedString::default(), enabled: false, separator: true, danger: false }
+pub fn sep() -> MenuEntry {
+    MenuEntry { id: SharedString::default(), title: SharedString::default(), shortcut: SharedString::default(), enabled: false, separator: true, danger: false, dot: 0 }
 }
 
-fn danger(mut e: MenuEntry) -> MenuEntry {
+pub fn danger(mut e: MenuEntry) -> MenuEntry {
     e.danger = true;
     e
 }
 
-fn disabled(mut e: MenuEntry, on: bool) -> MenuEntry {
-    e.enabled = on;
-    e
-}
-
-fn checked(title: &str, on: bool) -> String {
+pub fn checked(title: &str, on: bool) -> String {
     if on { format!("✓  {title}") } else { format!("     {title}") }
 }
 
@@ -88,6 +85,9 @@ impl App {
     }
 
     pub fn row_context(&mut self, p: usize, row: usize, x: f32, y: f32) {
+        if p > 1 {
+            return; // the open/save dialog has no file menu
+        }
         self.activate_pane(p);
         if !self.panes[p].model.is_row_selected(row) {
             self.panes[p].model.select_row(row, false, false);
@@ -113,15 +113,17 @@ impl App {
                 self.show_menu(m, x, y);
                 return;
             }
-            Location::Archive(..) => {
-                let m = vec![
-                    item("open", "Open", "Enter"),
-                    sep(),
-                    item("archive-extract-selected", "Extract selected…", ""),
-                    item("archive-extract-all", "Extract everything…", ""),
-                    sep(),
-                    item("copy-path", "Copy path inside archive", ""),
-                ];
+            Location::Archive(path, _) => {
+                let edit = cairn::fs::archive::detect(path).is_some_and(|k| k.editable());
+                let mut m = vec![item("open", "Open", "Enter"), item("quick-look", "Quick Look", "Space"), sep(), item("archive-extract-selected", "Extract next to the archive", ""), item("archive-extract-to", "Extract to…", ""), item("copy", "Copy", &self.sc("copy"))];
+                if edit {
+                    m.extend([sep(), item("paste", "Paste into the archive", &self.sc("paste")), item("new-folder", "New folder", &self.sc("new-folder"))]);
+                    if sel.len() == 1 {
+                        m.push(item("rename", "Rename…", &self.sc("rename")));
+                    }
+                    m.push(danger(item("delete", "Delete from the archive…", &self.sc("delete"))));
+                }
+                m.extend([sep(), item("copy-path", "Copy path inside archive", "")]);
                 self.show_menu(m, x, y);
                 return;
             }
@@ -144,8 +146,14 @@ impl App {
                 m.push(item("run-as-admin", "Run as administrator", ""));
             }
         }
-        if in_search {
+        // Matches of the filter in subfolders have a place of their own too.
+        if in_search || self.panes[p].deep.active {
             m.push(item("open-location", "Open containing folder", ""));
+        }
+        m.push(item("quick-look", "Quick Look", "Space"));
+        let archives = sel.iter().all(|e| !e.is_dir && e.category == Category::Archive) && cairn::fs::archive::detect(&first.path).is_some();
+        if archives {
+            m.extend([sep(), item("extract-each", if one { "Extract here" } else { "Extract each here" }, ""), item("extract-to", "Extract to…", "")]);
         }
         m.push(sep());
         m.push(item("cut", "Cut", &self.sc("cut")));
@@ -157,6 +165,9 @@ impl App {
             m.push(item("copy-to-other", "Copy to other pane", &self.sc("copy-to-other")));
             m.push(item("move-to-other", "Move to other pane", &self.sc("move-to-other")));
         }
+        m.push(item("copy-to", "Copy to…", &self.sc("copy-to")));
+        m.push(item("move-to", "Move to…", &self.sc("move-to")));
+        m.push(item("shelf-add", "Put on the shelf", &self.sc("shelf-add")));
         m.push(sep());
         if one {
             m.push(item("rename", "Rename", &self.sc("rename")));
@@ -166,6 +177,9 @@ impl App {
         m.push(item("delete", "Move to Recycle Bin", &self.sc("delete")));
         m.push(danger(item("delete-permanent", "Delete permanently…", &self.sc("delete-permanent"))));
         m.push(sep());
+        m.push(item("menu:tags", "Tags…", ""));
+        m.push(item("compress", "Compress…", &self.sc("compress")));
+        m.push(item("shortcut-here", if cfg!(windows) { "Create shortcut" } else { "Create link" }, ""));
         m.push(item("copy-path", if one { "Copy path" } else { "Copy paths" }, &self.sc("copy-path")));
         m.push(item("copy-path-as", "Copy path as…", ""));
         if all_dirs {
@@ -178,26 +192,46 @@ impl App {
             }
         }
         m.push(sep());
-        m.push(item("reveal", "Show in Windows Explorer", ""));
-        m.push(item("shell-menu", "More options (Windows menu)…", "Shift+F10"));
+        m.push(item("locks", "What's using this?", ""));
+        if cfg!(windows) {
+            m.push(item("reveal", "Show in Windows Explorer", ""));
+            m.push(item("shell-menu", "More options (Windows menu)…", "Shift+F10"));
+        }
         m.push(item("properties", "Properties", &self.sc("properties")));
         self.show_menu(m, x, y);
     }
 
     pub fn background_context(&mut self, p: usize, x: f32, y: f32) {
         self.activate_pane(p);
+        if p > 1 {
+            return;
+        }
+        if let Location::Archive(path, _) = self.panes[p].tab().location() {
+            let edit = cairn::fs::archive::detect(path).is_some_and(|k| k.editable());
+            let mut m = vec![item("archive-extract-all", "Extract everything", ""), item("archive-extract-to", "Extract to…", ""), sep()];
+            if edit {
+                m.extend([item("new-folder", "New folder", &self.sc("new-folder")), item("paste", "Paste into the archive", &self.sc("paste")), sep()]);
+            }
+            m.extend([item("menu:sort", "Sort by…", ""), item("menu:view", "View…", ""), item("select-all", "Select all", &self.sc("select-all"))]);
+            self.menu.pane = p;
+            self.menu.targets.clear();
+            self.menu.kind = "background".into();
+            return self.show_menu(m, x, y);
+        }
         let Some(folder) = self.panes[p].current_folder() else { return };
         self.menu.pane = p;
         self.menu.targets = vec![folder.clone()];
         self.menu.kind = "background".into();
-        let has_clip = clipboard::has_files();
         let pinned = self.db.is_bookmarked(&folder);
+        let noted = !self.db.note(&folder).is_empty();
+        let paste = if clipboard::has_files() || clipboard::get_text().is_none_or(|t| t.trim().is_empty()) { "Paste" } else { "Paste text as a file" };
         let m = vec![
             item("new-folder", "New folder", &self.sc("new-folder")),
-            item("new-file", "New file…", &self.sc("new-file")),
-            disabled(item("paste", "Paste", &self.sc("paste")), has_clip),
+            item("menu:new", "New…", ""),
+            item("paste", paste, &self.sc("paste")),
             sep(),
             item("menu:sort", "Sort by…", ""),
+            item("menu:group", "Group by…", ""),
             item("menu:view", "View…", ""),
             item("refresh", "Refresh", &self.sc("refresh")),
             item("select-all", "Select all", &self.sc("select-all")),
@@ -208,6 +242,8 @@ impl App {
             item("copy-folder-path", "Copy folder path", ""),
             item(if pinned { "unpin" } else { "pin" }, if pinned { "Unpin folder from Quick access" } else { "Pin folder to Quick access" }, ""),
             sep(),
+            item("tidy", "Tidy up this folder…", ""),
+            item("folder-note", if noted { "Edit the folder's note…" } else { "Add a note to this folder…" }, ""),
             item("analyze", "Analyse storage here", ""),
             item("folder-properties", "Folder properties", ""),
         ];
@@ -233,6 +269,8 @@ impl App {
             "drive" => vec![item("open", "Open", ""), item("open-new-tab", "Open in new tab", ""), sep(), item("analyze", "Analyse storage", ""), item("duplicates-here", "Find duplicates", ""), item("terminal-here", "Open terminal here", ""), sep(), item("properties", "Properties", "")],
             "recent" => vec![item("open", "Open", ""), item("open-location", "Open containing folder", ""), sep(), item("remove-recent", "Remove from Recent", ""), item("copy-path", "Copy path", "")],
             "workspace" => vec![item("open-workspace", "Open workspace", ""), item("overwrite-workspace", "Replace with current tabs", ""), danger(item("delete-workspace", "Delete workspace", ""))],
+            "saved-search" => vec![item(&format!("saved-open:{path}"), "Open", ""), danger(item(&format!("saved-delete:{path}"), "Remove from the sidebar", ""))],
+            k if k.starts_with("tag-") => vec![item("tag-show", "Show everything with this tag", ""), item("tags-rename", "Rename tags…", "")],
             "storage-dir" | "storage-file" => {
                 let mut v = vec![item("open", "Open", ""), item("open-location", "Show in folder", "")];
                 v.push(sep());
@@ -250,36 +288,10 @@ impl App {
         self.menu.pane = self.active;
         self.menu.targets = self.pane().current_folder().into_iter().collect();
         self.menu.kind = "toolbar".into();
-        let tab = self.pane().tab();
-        let (sort, asc, view) = (tab.sort, tab.asc, tab.view);
-        let ui = self.ui();
         let m = match id {
-            "new" => vec![item("new-folder", "Folder", &self.sc("new-folder")), item("new-file-txt", "Text document", ""), item("new-file", "Other file…", &self.sc("new-file"))],
-            "sort" => vec![
-                item("sort:0", &checked("Name", sort == 0), ""),
-                item("sort:1", &checked("Date modified", sort == 1), ""),
-                item("sort:2", &checked("Type", sort == 2), ""),
-                item("sort:3", &checked("Size", sort == 3), ""),
-                item("sort:4", &checked("Date created", sort == 4), ""),
-                sep(),
-                item("sort-asc", &checked("Ascending", asc), ""),
-                item("sort-desc", &checked("Descending", !asc), ""),
-                sep(),
-                item("folders-first", &checked("Folders first", self.settings.folders_first), ""),
-            ],
-            "view" => vec![
-                item("view-details", &checked("Details", view == 0), &self.sc("view-details")),
-                item("view-list", &checked("List", view == 1), &self.sc("view-list")),
-                item("view-grid", &checked("Grid", view == 2), &self.sc("view-grid")),
-                sep(),
-                item("toggle-hidden", &checked("Hidden files", self.settings.show_hidden), &self.sc("toggle-hidden")),
-                item("toggle-extensions", &checked("File extensions", self.settings.show_extensions), ""),
-                item("toggle-created", &checked("Date created column", ui.global::<LayoutData>().get_show_created()), ""),
-                item("toggle-compact", &checked("Compact rows", ui.global::<Prefs>().get_compact()), ""),
-                sep(),
-                item("toggle-preview", &checked("Preview pane", ui.global::<LayoutData>().get_preview_visible()), &self.sc("toggle-preview")),
-                item("toggle-sidebar", &checked("Sidebar", ui.global::<LayoutData>().get_sidebar_visible()), &self.sc("toggle-sidebar")),
-            ],
+            "new" => self.new_menu(),
+            "sort" => self.sort_menu(),
+            "view" => self.view_menu(),
             "terminal" => vec![
                 item("terminal", "Built-in terminal", &self.sc("terminal")),
                 item("terminal-external", "Open terminal window here", ""),
@@ -297,6 +309,9 @@ impl App {
                 item("invert-selection", "Invert selection", &self.sc("invert-selection")),
                 sep(),
                 item("batch-rename", "Rename items…", &self.sc("batch-rename")),
+                item("compare", "Compare the two panes…", &self.sc("compare")),
+                item("tidy", "Tidy up this folder…", ""),
+                item("open-file", "Open file…", &self.sc("open-file")),
                 item("calc-size", "Calculate folder sizes", ""),
                 item("save-workspace", "Save tabs as workspace…", ""),
                 sep(),
@@ -316,6 +331,13 @@ impl App {
     pub fn menu_run(&mut self, id: &str) {
         self.ui().global::<Dialogs>().set_menu_visible(false);
         if self.term_menu_run(id) {
+            return;
+        }
+        if self.list_menu_run(id, self.menu.x, self.menu.y) || self.feature_menu_run(id) {
+            if !std::mem::take(&mut self.menu.reopened) {
+                self.menu.kind.clear();
+                self.request_list_focus();
+            }
             return;
         }
         let targets = std::mem::take(&mut self.menu.targets);
@@ -468,6 +490,7 @@ impl App {
                     }
                 }
             }
+            "properties" if self.menu.kind == "selection" => self.open_properties(targets),
             "properties" => {
                 if let Some(t) = first {
                     if self.menu.kind == "drive" {
@@ -475,7 +498,7 @@ impl App {
                             self.error(e);
                         }
                     } else {
-                        self.open_properties(&t);
+                        self.open_properties(vec![t]);
                     }
                 }
             }
@@ -505,7 +528,7 @@ impl App {
             }
             "folder-properties" => {
                 if let Some(t) = first {
-                    self.open_properties(&t);
+                    self.open_properties(vec![t]);
                 }
             }
             "remove-recent" => {
@@ -536,27 +559,6 @@ impl App {
             "delete" if self.menu.kind.starts_with("storage") => {
                 self.delete_paths(targets, false);
             }
-            "menu:sort" => {
-                self.open_toolbar_menu("sort", x, y);
-                return;
-            }
-            "menu:view" => {
-                self.open_toolbar_menu("view", x, y);
-                return;
-            }
-            id if id.starts_with("sort:") => {
-                let col: i32 = id[5..].parse().unwrap_or(0);
-                if self.panes[p].tab().sort != col {
-                    self.sort_by(p, col);
-                }
-            }
-            "sort-asc" | "sort-desc" => {
-                let want = id == "sort-asc";
-                if self.panes[p].tab().asc != want {
-                    let col = self.panes[p].tab().sort;
-                    self.sort_by(p, col);
-                }
-            }
             "folders-first" => {
                 self.settings.folders_first = !self.settings.folders_first;
                 self.db.set_bool("folders-first", self.settings.folders_first);
@@ -568,12 +570,6 @@ impl App {
                 self.db.set_bool("show-extensions", self.settings.show_extensions);
                 self.ui().global::<Prefs>().set_show_extensions(self.settings.show_extensions);
                 self.reapply_view_options();
-            }
-            "toggle-created" => {
-                let ui = self.ui();
-                let l = ui.global::<LayoutData>();
-                l.set_show_created(!l.get_show_created());
-                self.save_layout();
             }
             "toggle-compact" => {
                 let ui = self.ui();

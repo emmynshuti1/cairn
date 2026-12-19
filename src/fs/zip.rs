@@ -1,13 +1,15 @@
-//! Read-only ZIP support: listing (ZIP64 aware) and streaming extraction of
-//! stored/deflated entries. Used for archive browsing, Office/OpenDocument
-//! previews and embedded thumbnails.
+//! ZIP support: listing (ZIP64 aware), streaming extraction (also of password
+//! protected entries) and writing. Used for archive browsing and editing,
+//! Office/OpenDocument previews and embedded thumbnails.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-#[derive(Clone, Debug)]
+use super::zipcrypt::{AesInfo, AesReader, AesWriter, ZipCryptoReader};
+
+#[derive(Clone, Debug, Default)]
 pub struct ZipEntry {
     /// Full name inside the archive, always with '/' separators.
     pub name: String,
@@ -18,6 +20,14 @@ pub struct ZipEntry {
     pub modified: Option<SystemTime>,
     pub is_dir: bool,
     pub encrypted: bool,
+    pub crc: u32,
+    pub flags: u16,
+    pub dos_time: u16,
+    pub dos_date: u16,
+    /// File attributes (low byte: DOS, high half: Unix mode).
+    pub external: u32,
+    /// Set for WinZip AES entries.
+    pub aes: Option<AesInfo>,
 }
 
 fn u16le(b: &[u8], at: usize) -> Option<u16> {
@@ -31,7 +41,7 @@ fn u64le(b: &[u8], at: usize) -> Option<u64> {
 }
 
 /// DOS date/time (local time) → SystemTime.
-fn dos_time(date: u16, time: u16) -> Option<SystemTime> {
+pub fn from_dos(date: u16, time: u16) -> Option<SystemTime> {
     let year = 1980 + (date >> 9) as u16;
     let month = ((date >> 5) & 0xF).max(1);
     let day = (date & 0x1F).max(1);
@@ -39,6 +49,23 @@ fn dos_time(date: u16, time: u16) -> Option<SystemTime> {
     let minute = (time >> 5) & 0x3F;
     let second = (time & 0x1F) * 2;
     crate::util::from_local(year, month, day, hour, minute, second)
+}
+
+/// `SystemTime` → DOS (time, date) in local time.
+pub fn to_dos(t: Option<SystemTime>) -> (u16, u16) {
+    match t.and_then(crate::util::to_local) {
+        Some(l) if (1980..2108).contains(&l.year) => (l.hour << 11 | l.minute << 5 | l.second / 2, (l.year - 1980) << 9 | l.month << 5 | l.day),
+        _ => (0, 0x21),
+    }
+}
+
+/// File names without the UTF-8 flag are in the old DOS code page.
+fn decode_name(raw: &[u8], utf8: bool) -> String {
+    if utf8 || std::str::from_utf8(raw).is_ok() {
+        return String::from_utf8_lossy(raw).into_owned();
+    }
+    const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+    raw.iter().map(|&b| if b < 128 { b as char } else { HIGH.chars().nth(b as usize - 128).unwrap_or('_') }).collect()
 }
 
 pub fn is_zip(path: &Path) -> bool {
@@ -91,9 +118,11 @@ pub fn list(path: &Path) -> Result<Vec<ZipEntry>, String> {
         let name_len = u16le(&cd, pos + 28).unwrap_or(0) as usize;
         let extra_len = u16le(&cd, pos + 30).unwrap_or(0) as usize;
         let comment_len = u16le(&cd, pos + 32).unwrap_or(0) as usize;
+        let external = u32le(&cd, pos + 38).unwrap_or(0);
         let mut local_offset = u32le(&cd, pos + 42).unwrap_or(0) as u64;
         let raw_name = cd.get(pos + 46..pos + 46 + name_len).unwrap_or(&[]);
-        let name = String::from_utf8_lossy(raw_name).replace('\\', "/");
+        let name = decode_name(raw_name, flags & 0x800 != 0).replace('\\', "/");
+        let mut aes = None;
         // ZIP64 extended information.
         let extra = cd.get(pos + 46 + name_len..pos + 46 + name_len + extra_len).unwrap_or(&[]);
         let mut e = 0usize;
@@ -114,25 +143,37 @@ pub fn list(path: &Path) -> Result<Vec<ZipEntry>, String> {
                     local_offset = u64le(extra, k).unwrap_or(local_offset);
                 }
             }
+            if id == 0x9901 && sz >= 7 {
+                let strength = extra.get(e + 8).copied().unwrap_or(0);
+                if (1..=3).contains(&strength) {
+                    aes = Some(AesInfo { version: u16le(extra, e + 4).unwrap_or(2), strength, method: u16le(extra, e + 9).unwrap_or(0) });
+                }
+            }
             e += 4 + sz;
         }
-        out.push(ZipEntry { is_dir: name.ends_with('/'), name, size, compressed, method, local_offset, modified: dos_time(date, time), encrypted: flags & 1 != 0 });
+        out.push(ZipEntry {
+            is_dir: name.ends_with('/'),
+            name,
+            size,
+            compressed,
+            method,
+            local_offset,
+            modified: from_dos(date, time),
+            encrypted: flags & 1 != 0,
+            crc: u32le(&cd, pos + 16).unwrap_or(0),
+            flags,
+            dos_time: time,
+            dos_date: date,
+            external,
+            aes,
+        });
         pos += 46 + name_len + extra_len + comment_len;
     }
     Ok(out)
 }
 
-/// Streams one entry into `out`. Refuses entries larger than `limit`.
-pub fn extract(path: &Path, entry: &ZipEntry, out: &mut dyn Write, limit: u64, cancel: &AtomicBool) -> Result<u64, String> {
-    use miniz_oxide::inflate::stream::{inflate, InflateState};
-    use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
-    if entry.encrypted {
-        return Err(format!("\"{}\" is encrypted.", entry.name));
-    }
-    if entry.size > limit {
-        return Err(format!("\"{}\" is too large to extract here.", entry.name));
-    }
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+/// Moves `f` to the start of the entry's data.
+fn seek_to_data(f: &mut std::fs::File, entry: &ZipEntry) -> Result<(), String> {
     let mut lh = [0u8; 30];
     f.seek(SeekFrom::Start(entry.local_offset)).map_err(|e| e.to_string())?;
     f.read_exact(&mut lh).map_err(|e| e.to_string())?;
@@ -141,64 +182,306 @@ pub fn extract(path: &Path, entry: &ZipEntry, out: &mut dyn Write, limit: u64, c
     }
     let skip = 30 + u16le(&lh, 26).unwrap_or(0) as u64 + u16le(&lh, 28).unwrap_or(0) as u64;
     f.seek(SeekFrom::Start(entry.local_offset + skip)).map_err(|e| e.to_string())?;
-    let mut remaining = entry.compressed;
-    let mut buf = vec![0u8; 64 * 1024];
+    Ok(())
+}
+
+/// Streams one entry into `out`. Refuses entries larger than `limit`.
+pub fn extract(path: &Path, entry: &ZipEntry, out: &mut dyn Write, limit: u64, cancel: &AtomicBool) -> Result<u64, String> {
+    extract_with(path, entry, None, out, limit, cancel)
+}
+
+/// Like [`extract`], for entries that may need a password.
+pub fn extract_with(path: &Path, entry: &ZipEntry, password: Option<&str>, out: &mut dyn Write, limit: u64, cancel: &AtomicBool) -> Result<u64, String> {
+    if entry.size > limit {
+        return Err(format!("\"{}\" is too large to extract here.", entry.name));
+    }
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    seek_to_data(&mut f, entry)?;
+    let raw = std::io::BufReader::with_capacity(64 * 1024, f.take(entry.compressed));
+    let mut method = entry.method;
+    let mut src: Box<dyn Read> = if entry.encrypted {
+        let password = password.ok_or_else(|| super::archive::NEEDS_PASSWORD.to_string())?;
+        match entry.aes {
+            Some(info) => {
+                method = info.method;
+                Box::new(AesReader::new(raw, password, info, entry.compressed)?)
+            }
+            None => {
+                // With a trailing data descriptor the time is checked instead of the CRC.
+                let check = if entry.flags & 8 != 0 { (entry.dos_time >> 8) as u8 } else { (entry.crc >> 24) as u8 };
+                Box::new(ZipCryptoReader::new(raw, password, check)?)
+            }
+        }
+    } else {
+        Box::new(raw)
+    };
+    let damaged = |e: std::io::Error| if e.kind() == std::io::ErrorKind::Other { e.to_string() } else { format!("\"{}\" is damaged.", entry.name) };
+    let mut crc = flate2::Crc::new();
     let mut written = 0u64;
-    match entry.method {
-        0 => {
-            while remaining > 0 {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("Cancelled".into());
-                }
-                let n = { let k = (remaining.min(buf.len() as u64)) as usize; f.read(&mut buf[..k]) }.map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                remaining -= n as u64;
-                written += n as u64;
+    {
+        let mut plain: Box<dyn Read + '_> = match method {
+            0 => Box::new(&mut src),
+            8 => Box::new(flate2::read::DeflateDecoder::new(&mut src)),
+            12 => Box::new(bzip2::read::BzDecoder::new(&mut src)),
+            93 => Box::new(ruzstd::decoding::StreamingDecoder::new(&mut src).map_err(|e| e.to_string())?),
+            95 => Box::new(lzma_rust2::XzReader::new(&mut src, true)),
+            m => return Err(format!("\"{}\" uses a compression method Cairn can't read ({m}).", entry.name)),
+        };
+        let mut buf = vec![0u8; 128 * 1024];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
             }
-        }
-        8 => {
-            let mut state = InflateState::new_boxed(DataFormat::Raw);
-            let mut obuf = vec![0u8; 128 * 1024];
-            let mut input: Vec<u8> = Vec::new();
-            let mut eof = false;
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("Cancelled".into());
-                }
-                if input.is_empty() && !eof {
-                    let n = { let k = (remaining.min(buf.len() as u64)) as usize; f.read(&mut buf[..k]) }.map_err(|e| e.to_string())?;
-                    remaining -= n as u64;
-                    if n == 0 || remaining == 0 {
-                        eof = true;
-                    }
-                    input.extend_from_slice(&buf[..n]);
-                }
-                // Never `Finish`: it demands that everything fits into one
-                // output buffer and fails for anything larger.
-                let r = inflate(&mut state, &input, &mut obuf, MZFlush::None);
-                input.drain(..r.bytes_consumed);
-                out.write_all(&obuf[..r.bytes_written]).map_err(|e| e.to_string())?;
-                written += r.bytes_written as u64;
-                if written > limit {
-                    return Err("The entry is larger than it claims.".into());
-                }
-                match r.status {
-                    Ok(MZStatus::StreamEnd) => break,
-                    // No progress only means that more input is needed.
-                    Ok(_) | Err(MZError::Buf) if !(eof && input.is_empty() && r.bytes_written == 0) => {}
-                    _ => return Err(format!("\"{}\" is damaged.", entry.name)),
-                }
+            let n = plain.read(&mut buf).map_err(damaged)?;
+            if n == 0 {
+                break;
             }
+            written += n as u64;
+            if written > limit || written > entry.size {
+                return Err("The entry is larger than it claims.".into());
+            }
+            crc.update(&buf[..n]);
+            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         }
-        m => return Err(format!("\"{}\" uses a compression method Cairn can't read ({m}).", entry.name)),
+    }
+    if entry.aes.is_some() {
+        // Reading to the end checks the authentication code.
+        std::io::copy(&mut src, &mut std::io::sink()).map_err(damaged)?;
     }
     if written != entry.size {
         return Err(format!("\"{}\" is damaged (incomplete).", entry.name));
     }
+    if entry.crc != 0 && crc.sum() != entry.crc {
+        return Err(if entry.encrypted && entry.aes.is_none() { super::zipcrypt::BAD_PASSWORD.into() } else { format!("\"{}\" is damaged (checksum doesn't match).", entry.name) });
+    }
     Ok(written)
+}
+
+// ---- writing --------------------------------------------------------------------
+
+const BIG: u64 = 0xFFFF_FFFF;
+
+/// Writes a ZIP file entry by entry.
+pub struct ZipWriter {
+    out: std::io::BufWriter<std::fs::File>,
+    done: Vec<(ZipEntry, Vec<u8>)>,
+}
+
+impl ZipWriter {
+    pub fn create(path: &Path) -> Result<ZipWriter, String> {
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| e.to_string())?;
+        Ok(ZipWriter { out: std::io::BufWriter::with_capacity(256 * 1024, f), done: vec![] })
+    }
+
+    fn header(&mut self, e: &ZipEntry, extra: &[u8], zip64: bool) -> std::io::Result<()> {
+        let mut h = Vec::with_capacity(30 + e.name.len() + extra.len());
+        h.extend(0x0403_4b50u32.to_le_bytes());
+        h.extend((if zip64 { 45u16 } else if e.aes.is_some() { 51 } else { 20 }).to_le_bytes());
+        h.extend(e.flags.to_le_bytes());
+        h.extend(e.method.to_le_bytes());
+        h.extend(e.dos_time.to_le_bytes());
+        h.extend(e.dos_date.to_le_bytes());
+        h.extend(e.crc.to_le_bytes());
+        h.extend((if zip64 { BIG } else { e.compressed } as u32).to_le_bytes());
+        h.extend((if zip64 { BIG } else { e.size } as u32).to_le_bytes());
+        h.extend((e.name.len() as u16).to_le_bytes());
+        h.extend(((extra.len() + if zip64 { 20 } else { 0 }) as u16).to_le_bytes());
+        h.extend(e.name.as_bytes());
+        if zip64 {
+            h.extend([1, 0, 16, 0]);
+            h.extend(e.size.to_le_bytes());
+            h.extend(e.compressed.to_le_bytes());
+        }
+        h.extend(extra);
+        self.out.write_all(&h)
+    }
+
+    pub fn add_dir(&mut self, name: &str, modified: Option<SystemTime>) -> Result<(), String> {
+        let (dos_time, dos_date) = to_dos(modified);
+        let name = format!("{}/", name.trim_end_matches('/'));
+        let e = ZipEntry { name, is_dir: true, flags: 0x800, dos_time, dos_date, external: 0x41ED_0010, local_offset: self.out.stream_position().map_err(|e| e.to_string())?, ..Default::default() };
+        self.header(&e, &[], false).map_err(|e| e.to_string())?;
+        self.done.push((e, vec![]));
+        Ok(())
+    }
+
+    /// Adds a file of about `size` bytes read from `data`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_file(&mut self, name: &str, modified: Option<SystemTime>, size: u64, external: u32, data: &mut dyn Read, password: Option<&str>, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let (dos_time, dos_date) = to_dos(modified);
+        // Pictures, video and archives don't get smaller; storing is faster.
+        let packed = matches!(crate::fs::entry::extension_of(name).as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp" | "mp4" | "mkv" | "mov" | "webm" | "mp3" | "m4a" | "ogg" | "flac" | "zip" | "7z" | "rar" | "gz" | "xz" | "bz2" | "zst" | "docx" | "xlsx" | "pptx" | "jar" | "apk");
+        let real: u16 = if packed || size == 0 { 0 } else { 8 };
+        let zip64 = size >= 0xF000_0000;
+        let mut e = ZipEntry { name: name.to_string(), method: real, flags: 0x800, dos_time, dos_date, external, local_offset: self.out.stream_position().map_err(io)?, ..Default::default() };
+        let mut extra = Vec::new();
+        if password.is_some() {
+            let info = AesInfo { method: real, ..AesWriter::INFO };
+            (e.method, e.encrypted, e.flags, e.aes) = (99, true, 0x801, Some(info));
+            extra.extend(0x9901u16.to_le_bytes());
+            extra.extend(7u16.to_le_bytes());
+            extra.extend(info.version.to_le_bytes());
+            extra.extend(b"AE");
+            extra.push(info.strength);
+            extra.extend(real.to_le_bytes());
+        }
+        self.header(&e, &extra, zip64).map_err(io)?;
+        let start = self.out.stream_position().map_err(io)?;
+        let mut crc = flate2::Crc::new();
+        {
+            let mut feed = |sink: &mut dyn Write| -> Result<(), String> {
+                let mut buf = vec![0u8; 128 * 1024];
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Cancelled".into());
+                    }
+                    let n = data.read(&mut buf).map_err(io)?;
+                    if n == 0 {
+                        return Ok(());
+                    }
+                    crc.update(&buf[..n]);
+                    e.size += n as u64;
+                    sink.write_all(&buf[..n]).map_err(io)?;
+                    progress(n as u64);
+                }
+            };
+            let mut pack = |target: &mut dyn Write| -> Result<(), String> {
+                if real != 8 {
+                    return feed(target);
+                }
+                let mut z = flate2::write::DeflateEncoder::new(target, flate2::Compression::default());
+                feed(&mut z)?;
+                z.finish().map(|_| ()).map_err(io)
+            };
+            match password {
+                Some(p) => {
+                    let mut lock = AesWriter::new(&mut self.out, p).map_err(io)?;
+                    pack(&mut lock)?;
+                    lock.finish().map_err(io)?;
+                }
+                None => pack(&mut self.out)?,
+            }
+        }
+        let end = self.out.stream_position().map_err(io)?;
+        e.compressed = end - start;
+        // AE-2 leaves the checksum out: it would say something about the content.
+        e.crc = if password.is_some() { 0 } else { crc.sum() };
+        if !zip64 && (e.size >= BIG || e.compressed >= BIG) {
+            return Err(format!("\"{name}\" grew while it was being read."));
+        }
+        // Now that the sizes are known, complete the header.
+        self.out.seek(SeekFrom::Start(e.local_offset)).map_err(io)?;
+        self.header(&e, &extra, zip64).map_err(io)?;
+        self.out.seek(SeekFrom::Start(end)).map_err(io)?;
+        self.done.push((e, extra));
+        Ok(())
+    }
+
+    /// Copies an entry of another archive without unpacking it.
+    pub fn copy_entry(&mut self, src: &Path, entry: &ZipEntry, new_name: &str) -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let mut f = std::fs::File::open(src).map_err(io)?;
+        seek_to_data(&mut f, entry)?;
+        let mut e = ZipEntry { name: new_name.to_string(), local_offset: self.out.stream_position().map_err(io)?, flags: entry.flags | 0x800, ..entry.clone() };
+        if !entry.encrypted {
+            e.flags &= !8; // sizes are in the header, no data descriptor needed
+        }
+        let mut extra = Vec::new();
+        if let Some(a) = entry.aes {
+            extra.extend(0x9901u16.to_le_bytes());
+            extra.extend(7u16.to_le_bytes());
+            extra.extend(a.version.to_le_bytes());
+            extra.extend(b"AE");
+            extra.push(a.strength);
+            extra.extend(a.method.to_le_bytes());
+        }
+        let zip64 = e.size >= BIG || e.compressed >= BIG;
+        self.header(&e, &extra, zip64).map_err(io)?;
+        let n = std::io::copy(&mut f.take(entry.compressed), &mut self.out).map_err(io)?;
+        if n != entry.compressed {
+            return Err(format!("\"{}\" is damaged (incomplete).", entry.name));
+        }
+        if e.flags & 8 != 0 {
+            let mut d = 0x0807_4b50u32.to_le_bytes().to_vec();
+            d.extend(e.crc.to_le_bytes());
+            if zip64 {
+                d.extend(e.compressed.to_le_bytes());
+                d.extend(e.size.to_le_bytes());
+            } else {
+                d.extend((e.compressed as u32).to_le_bytes());
+                d.extend((e.size as u32).to_le_bytes());
+            }
+            self.out.write_all(&d).map_err(io)?;
+        }
+        self.done.push((e, extra));
+        Ok(())
+    }
+
+    /// Writes the directory and closes the file.
+    pub fn finish(mut self) -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let start = self.out.stream_position().map_err(io)?;
+        for (e, extra) in &self.done {
+            let mut x = Vec::new();
+            if e.size >= BIG || e.compressed >= BIG || e.local_offset >= BIG {
+                let mut v = Vec::new();
+                for n in [e.size, e.compressed, e.local_offset] {
+                    if n >= BIG {
+                        v.extend(n.to_le_bytes());
+                    }
+                }
+                x.extend([1, 0]);
+                x.extend((v.len() as u16).to_le_bytes());
+                x.extend(v);
+            }
+            x.extend(extra);
+            let mut h = 0x0201_4b50u32.to_le_bytes().to_vec();
+            h.extend([63, if e.external >> 16 != 0 { 3 } else { 0 }]); // made by: Unix or DOS
+            h.extend((if e.aes.is_some() { 51u16 } else if x.len() > extra.len() { 45 } else { 20 }).to_le_bytes());
+            h.extend(e.flags.to_le_bytes());
+            h.extend(e.method.to_le_bytes());
+            h.extend(e.dos_time.to_le_bytes());
+            h.extend(e.dos_date.to_le_bytes());
+            h.extend(e.crc.to_le_bytes());
+            h.extend((e.compressed.min(BIG) as u32).to_le_bytes());
+            h.extend((e.size.min(BIG) as u32).to_le_bytes());
+            h.extend((e.name.len() as u16).to_le_bytes());
+            h.extend((x.len() as u16).to_le_bytes());
+            h.extend([0u8; 6]);
+            h.extend(e.external.to_le_bytes());
+            h.extend((e.local_offset.min(BIG) as u32).to_le_bytes());
+            h.extend(e.name.as_bytes());
+            h.extend(x);
+            self.out.write_all(&h).map_err(io)?;
+        }
+        let end = self.out.stream_position().map_err(io)?;
+        let (n, size) = (self.done.len() as u64, end - start);
+        let mut t = Vec::new();
+        if n >= 0xFFFF || size >= BIG || start >= BIG {
+            t.extend(0x0606_4b50u32.to_le_bytes());
+            t.extend(44u64.to_le_bytes());
+            t.extend([63, 3, 45, 0]);
+            t.extend([0u8; 8]);
+            for v in [n, n, size, start] {
+                t.extend(v.to_le_bytes());
+            }
+            t.extend(0x0706_4b50u32.to_le_bytes());
+            t.extend([0u8; 4]);
+            t.extend(end.to_le_bytes());
+            t.extend(1u32.to_le_bytes());
+        }
+        t.extend(0x0605_4b50u32.to_le_bytes());
+        t.extend([0u8; 4]);
+        t.extend((n.min(0xFFFF) as u16).to_le_bytes());
+        t.extend((n.min(0xFFFF) as u16).to_le_bytes());
+        t.extend((size.min(BIG) as u32).to_le_bytes());
+        t.extend((start.min(BIG) as u32).to_le_bytes());
+        t.extend([0u8; 2]);
+        self.out.write_all(&t).map_err(io)?;
+        self.out.flush().map_err(io)?;
+        self.out.get_ref().sync_all().map_err(io)
+    }
 }
 
 /// Reads one named entry into memory (up to `limit` bytes).
@@ -317,7 +600,7 @@ mod tests {
         file.extend([0u8; 26]);
         file.extend(&packed);
         std::fs::write(&p, &file).unwrap();
-        let entry = |size: u64, compressed: u64| ZipEntry { name: "styles.xml".into(), is_dir: false, size, compressed, method: 8, local_offset: 0, modified: None, encrypted: false };
+        let entry = |size: u64, compressed: u64| ZipEntry { name: "styles.xml".into(), is_dir: false, size, compressed, method: 8, local_offset: 0, ..Default::default() };
         let no = AtomicBool::new(false);
         let mut out = Vec::new();
         extract(&p, &entry(data.len() as u64, packed.len() as u64), &mut out, u64::MAX, &no).unwrap();

@@ -1,10 +1,13 @@
 //! Preview helpers (UI-independent): bounded text reading, syntax
 //! highlighting and downscaled image decoding.
 
+pub mod chart;
 pub mod docx;
 pub mod exact;
 pub mod flow;
 pub mod highlight;
+pub mod legacy;
+pub mod math;
 pub mod office;
 pub mod ooxml;
 pub mod paged;

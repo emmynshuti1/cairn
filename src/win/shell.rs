@@ -310,28 +310,6 @@ pub fn system_prefers_dark() -> bool {
     r.is_ok() && data == 0
 }
 
-/// The standard "Open" dialog. None when the user cancels.
-pub fn pick_file(title: &str, kind: &str, extensions: &[&str]) -> Result<Option<PathBuf>, String> {
-    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
-    let (t, k) = (wide_str(title), wide_str(kind));
-    let pattern = wide_str(&extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
-    unsafe {
-        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message().to_string())?;
-        let _ = dlg.SetTitle(PCWSTR(t.as_ptr()));
-        let _ = dlg.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(k.as_ptr()), pszSpec: PCWSTR(pattern.as_ptr()) }]);
-        if let Err(e) = dlg.Show(None) {
-            return if e.code().0 as u32 == 0x8007_04C7 { Ok(None) } else { Err(e.message().to_string()) };
-        }
-        let item = dlg.GetResult().map_err(|e| e.message().to_string())?;
-        let p = item.GetDisplayName(SIGDN_FILESYSPATH).map_err(|e| e.message().to_string())?;
-        let s = p.to_string().unwrap_or_default();
-        CoTaskMemFree(Some(p.0 as *const _));
-        Ok(Some(PathBuf::from(s)))
-    }
-}
-
 /// Usable area of the monitor under the mouse pointer (without the taskbar),
 /// in logical pixels: x, y, width, height.
 pub fn work_area() -> Option<(f32, f32, f32, f32)> {

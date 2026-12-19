@@ -1,4 +1,4 @@
-// Recycle Bin view and archive (ZIP) browsing view. Both reuse the file list
+// Recycle Bin view and archive browsing view. Both reuse the file list
 // and add a bar of actions on top.
 
 import { Theme } from "theme.slint";
@@ -79,7 +79,7 @@ export component ArchiveView inherits Rectangle {
                 spacing: 8px;
                 Glyph { source: Icons.archive; width: 18px; height: 18px; y: (parent.height - self.height) / 2; tint: Theme.category-color(11); }
                 Text {
-                    text: "Browsing inside an archive (read-only). Open a file to view it, or extract items to a folder.";
+                    text: root.state.archive-note;
                     color: Theme.text-muted;
                     font-size: Theme.font-small;
                     vertical-alignment: center;
@@ -87,11 +87,16 @@ export component ArchiveView inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 TextButton {
-                    text: "Extract selected…";
+                    text: "Extract to…";
+                    clicked => { Bridge.command("archive-extract-to"); }
+                }
+                TextButton {
+                    text: "Extract selected";
+                    enabled: root.state.selected-count > 0;
                     clicked => { Bridge.command("archive-extract-selected"); }
                 }
                 TextButton {
-                    text: "Extract all…";
+                    text: "Extract all";
                     primary: true;
                     clicked => { Bridge.command("archive-extract-all"); }
                 }

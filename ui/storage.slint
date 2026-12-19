@@ -123,7 +123,7 @@ export component StorageView inherits Rectangle {
         if root.storage.has-data || root.storage.running: HorizontalLayout {
             vertical-stretch: 1;
             // Treemap
-            VerticalLayout {
+            if root.storage.view != 2: VerticalLayout {
                 horizontal-stretch: 3;
                 padding: 12px;
                 spacing: 8px;
@@ -201,9 +201,9 @@ export component StorageView inherits Rectangle {
                     overflow: elide;
                 }
             }
-            VLine { }
+            if root.storage.view == 0: VLine { }
             // Side lists
-            VerticalLayout {
+            if root.storage.view != 1: VerticalLayout {
                 horizontal-stretch: 2;
                 min-width: 260px;
                 padding: 12px;
@@ -280,7 +280,7 @@ export component DuplicatesView inherits Rectangle {
         }
         if root.dups.groups.length > 0: ListView {
             vertical-stretch: 1;
-            for g[gi] in root.dups.groups: VerticalLayout {
+            for g in root.dups.groups: VerticalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
                 padding-top: 8px;
@@ -298,7 +298,7 @@ export component DuplicatesView inherits Rectangle {
                             Text { text: g.wasted + " reclaimable"; color: Theme.warning; font-size: Theme.font-small; vertical-alignment: center; }
                         }
                         for f[fi] in g.files: Rectangle {
-                            height: 34px;
+                            height: root.dups.compact ? 26px : 34px;
                             border-radius: 5px * Theme.corner-scale;
                             background: f.marked ? Theme.danger.with-alpha(0.10) : ft.has-hover ? Theme.hover : transparent;
                             ft := TouchArea {
@@ -310,13 +310,13 @@ export component DuplicatesView inherits Rectangle {
                                 spacing: 8px;
                                 CheckBox {
                                     checked: f.marked;
-                                    toggled => { Bridge.dups-toggle(root.pane, gi, fi); }
+                                    toggled => { Bridge.dups-toggle(root.pane, g.index, fi); }
                                 }
                                 VerticalLayout {
                                     alignment: center;
                                     horizontal-stretch: 1;
                                     Text { text: f.name; color: f.marked ? Theme.text-muted : Theme.text; overflow: elide; }
-                                    Text { text: f.folder; color: Theme.text-faint; font-size: Theme.font-small - 0.5px; overflow: elide; }
+                                    if !root.dups.compact: Text { text: f.folder; color: Theme.text-faint; font-size: Theme.font-small - 0.5px; overflow: elide; }
                                 }
                                 Text { text: f.modified; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
                             }

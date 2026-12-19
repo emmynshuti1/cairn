@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::flow::{paginate, FlowDoc};
 use super::pdfdoc::PdfFile;
 use super::scene::{self, Hit, Page};
-use super::{docx, pptx, richdoc, RgbaImage};
+use super::{docx, legacy, pptx, richdoc, RgbaImage};
 
 enum Source {
     Pdf(PdfFile),
@@ -28,7 +28,7 @@ pub struct PagedDoc {
 pub fn supported(ext: &str) -> bool {
     matches!(
         ext,
-        "pdf" | "docx" | "docm" | "dotx" | "dotm" | "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "odt" | "ott" | "fodt" | "odp" | "otp" | "rtf" | "epub" | "md" | "markdown" | "html" | "htm" | "xhtml" | "ttf" | "otf" | "ttc"
+        "pdf" | "doc" | "dot" | "ppt" | "pps" | "pot" | "docx" | "docm" | "dotx" | "dotm" | "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "odt" | "ott" | "fodt" | "odp" | "otp" | "rtf" | "epub" | "md" | "markdown" | "html" | "htm" | "xhtml" | "ttf" | "otf" | "ttc"
     )
 }
 
@@ -65,6 +65,16 @@ impl PagedDoc {
                 let pdf = PdfFile::open(path)?;
                 return Ok(PagedDoc { sizes: pdf.sizes.clone(), source: Source::Pdf(pdf), unit, truncated: false });
             }
+            "ppt" | "pps" | "pot" => {
+                unit = "slide";
+                legacy::read_ppt(path, &mut scene::fonts())?
+            }
+            // Some programs give RTF or newer files the old ending.
+            "doc" | "dot" => match std::fs::File::open(path).and_then(|mut f| { let mut b = [0; 5]; std::io::Read::read(&mut f, &mut b).map(|_| b) }) {
+                Ok(b) if &b == b"{\\rtf" => flow(&richdoc::read_rtf(&std::fs::read(path).map_err(|e| e.to_string())?)),
+                Ok(b) if b.starts_with(b"PK") => flow(&docx::read(path)?),
+                _ => flow(&legacy::read_doc(path)?),
+            },
             "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" => {
                 unit = "slide";
                 pptx::read(path, &mut scene::fonts())?
@@ -138,7 +148,7 @@ mod tests {
 
     #[test]
     fn every_sample_document_becomes_pages() {
-        for name in ["report.docx", "pitch.pptx", "letter.odt", "memo.rtf", "notes.md", "sample.pdf"] {
+        for name in ["report.docx", "pitch.pptx", "letter.odt", "memo.rtf", "notes.md", "sample.pdf", "old.doc", "old.ppt", "equations.docx", "turned.pptx"] {
             let d = sample(name);
             assert!(!d.is_empty(), "{name}");
             let img = d.render(0, 300).unwrap_or_else(|| panic!("{name} draws"));
@@ -146,6 +156,23 @@ mod tests {
             let ink = img.pixels.chunks(4).filter(|p| p[0] < 200 || p[1] < 200 || p[2] < 200).count();
             assert!(ink > 100, "{name}: something is drawn ({ink})");
         }
+    }
+
+    #[test]
+    fn charts_diagrams_equations_and_sections_are_drawn() {
+        let d = sample("equations.docx");
+        let Source::Scenes(pages) = &d.source else { panic!() };
+        let find = |t: &str| !d.find(t, 5, &AtomicBool::new(false)).is_empty();
+        // SmartArt's texts, and nothing left as a labelled box
+        assert!(find("Step 2") && !find("open the file to see it"));
+        // Turned table headings
+        assert!(pages.iter().flat_map(|p| &p.items).filter(|i| matches!(i, super::scene::Item::Turned { .. })).count() >= 2);
+        // Portrait first, landscape last
+        let (a, b) = (d.sizes[0], d.sizes[d.len() - 1]);
+        assert!(a.0 < a.1 && b.0 > b.1 && find("landscape"), "{:?}", d.sizes);
+        let d = sample("charts.docx");
+        let find = |t: &str| !d.find(t, 5, &AtomicBool::new(false)).is_empty();
+        assert!(find("Visitors by month") && find("Jan") && !find("open the file to see it"));
     }
 
     #[test]

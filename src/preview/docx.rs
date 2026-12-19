@@ -120,6 +120,8 @@ struct Reader<'p> {
     table_normal: Option<String>,
     numbering: HashMap<i32, (i32, Vec<Level>)>, // num id → (abstract id, levels)
     counters: HashMap<i32, Vec<i32>>,
+    /// Page settings of the sections read so far.
+    sections: Vec<(FlowDoc, bool)>,
 }
 
 fn on(n: Option<Node>) -> Option<bool> {
@@ -445,16 +447,26 @@ impl Reader<'_> {
         let mut boxes = Vec::new();
         let mut field = FieldState::default();
         self.runs(n, rels, &run_base, &mut p.inlines, &mut boxes, &mut field);
+        // Equations on a line of their own are centred.
+        if n.child("oMathPara").is_some() && !p.inlines.iter().any(|i| matches!(i, Inline::Text(t, _) if !t.trim().is_empty())) {
+            p.align = match n.child("oMathPara").and_then(|m| m.child("oMathParaPr")).and_then(|m| m.child("jc")).and_then(|j| j.att("val")) {
+                Some("left") => Align::Left,
+                Some("right") => Align::Right,
+                _ => Align::Center,
+            };
+        }
         if p.inlines.is_empty() {
             // Keep the height of empty paragraphs.
             let mark = self.run_props(ppr.and_then(|p| p.child("rPr")));
             p.inlines.push(Inline::Text(String::new(), run_base.over(&mark).style()));
         }
-        let section_break = ppr.and_then(|p| p.child("sectPr")).is_some_and(|s| !matches!(s.child("type").and_then(|t| t.att("val")), Some("continuous")));
         out.push(Block::Para(p));
         out.append(&mut boxes);
-        if section_break {
-            out.push(Block::PageBreak);
+        // These settings belong to everything since the last such paragraph.
+        if let Some(s) = ppr.and_then(|p| p.child("sectPr")) {
+            let sect = self.section(s, rels);
+            out.push(Block::Section(self.sections.len()));
+            self.sections.push(sect);
         }
     }
 
@@ -477,8 +489,11 @@ impl Reader<'_> {
                     }
                 }
                 "oMath" | "oMathPara" => {
-                    let t: String = n.descendants().filter(|d| d.is_element() && d.tag_name().name() == "t").filter_map(|d| d.text()).collect();
-                    out.push(Inline::Text(t, CharStyle { italic: true, font: Some("Cambria Math".into()), ..base.style() }));
+                    let st = base.style();
+                    match super::math::layout(n, &st, &mut Layouter::new(&mut super::scene::fonts())) {
+                        Some(d) => out.push(Inline::Word(Rc::new(d), st)),
+                        None => out.push(Inline::Text(super::math::plain(n), st)),
+                    }
                 }
                 _ => {}
             }
@@ -545,6 +560,12 @@ impl Reader<'_> {
                     }
                 }
                 "drawing" | "pict" | "object" => self.drawing(c, rels, base, out, boxes),
+                // Newer chart kinds come with a picture for other programs.
+                "AlternateContent" if c.child("Choice").and_then(|x| x.att("Requires")).is_some_and(|r| r.starts_with("cx")) => {
+                    if let Some(d) = c.child("Fallback").and_then(|x| x.child("drawing").or(x.child("pict"))) {
+                        self.drawing(d, rels, base, out, boxes);
+                    }
+                }
                 "AlternateContent" => {
                     if let Some(d) = c.child("Choice").and_then(|x| x.child("drawing")).or_else(|| c.child("Fallback").and_then(|x| x.child("pict"))) {
                         self.drawing(d, rels, base, out, boxes);
@@ -576,9 +597,24 @@ impl Reader<'_> {
             let (w, h) = own.or(extent).or_else(css).filter(|(w, h)| *w > 1.0 && *h > 1.0).unwrap_or((pic.pix.width() as f32 * 0.75, pic.pix.height() as f32 * 0.75));
             out.push(Inline::Image(pic, w, h));
         }
-        if d.find("chart").is_some() || (pics.is_empty() && d.find("relIds").is_some()) {
-            let what = if d.find("chart").is_some() { "Chart" } else { "Diagram" };
-            boxes.push(placeholder(what, extent.map(|e| e.1).unwrap_or(120.0)));
+        let (w, h) = extent.unwrap_or((360.0, 200.0));
+        if let Some(c) = d.find("chart").filter(|c| c.att("id").is_some()) {
+            let drawn = c.att("id").and_then(|id| rels.get(id)).and_then(|(part, _)| super::chart::figure(self.pkg, part, &self.theme, w, h));
+            match drawn {
+                Some(f) => out.push(Inline::Figure(Rc::new(f))),
+                None => boxes.push(placeholder("Chart", h)),
+            }
+        } else if let Some(r) = d.find("relIds").filter(|_| pics.is_empty()) {
+            let drawn = super::pptx::diagram(self.pkg, &self.theme, rels, r, w, h);
+            match drawn {
+                Some(f) => out.push(Inline::Figure(Rc::new(f))),
+                None => boxes.push(placeholder("Diagram", h)),
+            }
+        } else if pics.is_empty() {
+            // Word's own shapes, without or with text in them.
+            if let Some(f) = super::pptx::word_shapes(self.pkg, &self.theme, rels, d, w, h) {
+                out.push(Inline::Figure(Rc::new(f)));
+            }
         }
         for t in d.descendants().filter(|n| n.is_element() && n.tag_name().name() == "txbxContent") {
             let mut inner = Vec::new();
@@ -650,7 +686,12 @@ impl Reader<'_> {
                     Some("bottom") => 2,
                     _ => 0,
                 };
-                cells.push(Cell { blocks, span, merged, shade: fill, borders, valign });
+                let turn = match tp.and_then(|p| p.child("textDirection")).and_then(|v| v.att("val")) {
+                    Some("btLr") => 270.0,
+                    Some("tbRl" | "tbRlV" | "tbLrV") => 90.0,
+                    _ => 0.0,
+                };
+                cells.push(Cell { blocks, span, merged, shade: fill, borders, valign, turn });
                 col += span;
             }
             rows.push(Row { cells, min_height });
@@ -665,6 +706,30 @@ impl Reader<'_> {
         };
         let indent = pr.and_then(|p| p.child("tblInd")).and_then(|i| i.num("w")).map(tw).unwrap_or(0.0);
         Some(Table { cols, rows, align, indent, padding: pad })
+    }
+
+    /// Page size, margins, headers and footers; and whether the section
+    /// starts on the page where the one before ended.
+    fn section(&mut self, s: Node, rels: &Rels) -> (FlowDoc, bool) {
+        let mut d = FlowDoc::default();
+        let setup = &mut d.setup;
+        if let Some(z) = s.child("pgSz") {
+            setup.width = z.num("w").map(tw).unwrap_or(setup.width).clamp(100.0, 3000.0);
+            setup.height = z.num("h").map(tw).unwrap_or(setup.height).clamp(100.0, 3000.0);
+        }
+        if let Some(m) = s.child("pgMar") {
+            let g = |a: &str, d: f32| m.num(a).map(|v| tw(v).abs()).unwrap_or(d);
+            setup.margins = [g("top", 72.0), g("right", 72.0), g("bottom", 72.0), g("left", 72.0)];
+            setup.header_at = g("header", 36.0);
+            setup.footer_at = g("footer", 36.0);
+        }
+        // Without one of its own, a section has the header of the one before.
+        let before = self.sections.last().map(|(d, _)| (d.header.clone(), d.footer.clone())).unwrap_or_default();
+        d.header = if s.child("headerReference").is_some() { self.furniture(s, "headerReference", rels) } else { before.0 };
+        d.footer = if s.child("footerReference").is_some() { self.furniture(s, "footerReference", rels) } else { before.1 };
+        d.title_page = on(s.child("titlePg")) == Some(true);
+        d.first_number = s.child("pgNumType").and_then(|n| n.num("start")).map(|n| n as usize);
+        (d, s.child("type").and_then(|t| t.att("val")) == Some("continuous"))
     }
 
     fn furniture(&mut self, sect: Node, kind: &'static str, rels: &Rels) -> Vec<Block> {
@@ -703,7 +768,7 @@ fn page_field(code: &str) -> Option<char> {
 pub fn placeholder(what: &str, height: f32) -> Block {
     let grey = Some((0xC0C0C0, 0.75));
     let text = Para { align: Align::Center, ..Para::text(&format!("{what} — open the file to see it"), CharStyle { color: 0x808080, size: 10.0, ..Default::default() }) };
-    Block::Table(Table { cols: vec![320.0], align: Align::Center, padding: (8.0, 8.0), rows: vec![Row { cells: vec![Cell { blocks: vec![Block::Para(text)], span: 1, shade: Some(0xF5F5F5), borders: [grey; 4], valign: 1, merged: false }], min_height: height.clamp(40.0, 260.0) }], ..Default::default() })
+    Block::Table(Table { cols: vec![320.0], align: Align::Center, padding: (8.0, 8.0), rows: vec![Row { cells: vec![Cell { blocks: vec![Block::Para(text)], span: 1, shade: Some(0xF5F5F5), borders: [grey; 4], valign: 1, ..Default::default() }], min_height: height.clamp(40.0, 260.0) }], ..Default::default() })
 }
 
 pub fn read(path: &Path) -> Result<FlowDoc, String> {
@@ -713,7 +778,7 @@ pub fn read(path: &Path) -> Result<FlowDoc, String> {
     let doc = Document::parse(&xml).map_err(|_| "This document is damaged.")?;
     let theme = pkg.names().find(|n| n.starts_with("word/theme/") && n.ends_with(".xml")).and_then(|n| pkg.text(n)).map(|t| Theme::parse(&t)).unwrap_or_default();
     let rels = pkg.rels(&main);
-    let mut r = Reader { pkg: &pkg, theme, default_para: ParaProps::default(), default_run: RunProps::default(), styles: HashMap::new(), normal: None, table_normal: None, numbering: HashMap::new(), counters: HashMap::new() };
+    let mut r = Reader { pkg: &pkg, theme, default_para: ParaProps::default(), default_run: RunProps::default(), styles: HashMap::new(), normal: None, table_normal: None, numbering: HashMap::new(), counters: HashMap::new(), sections: vec![] };
     r.load_styles();
     if r.default_run.size.is_none() {
         r.default_run.size = Some(10.0);
@@ -725,26 +790,41 @@ pub fn read(path: &Path) -> Result<FlowDoc, String> {
     let body = doc.root_element().child("body").ok_or("This document is empty.")?;
     let mut blocks = Vec::new();
     r.blocks(body, &rels, &RunProps::default(), &mut blocks);
-    // The first section decides the page shape (pages of mixed sizes are rare).
-    let sect = doc.root_element().find("sectPr");
-    let mut setup = PageSetup::default();
-    let (mut header, mut footer, mut title_page) = (vec![], vec![], false);
-    if let Some(s) = sect {
-        if let Some(z) = s.child("pgSz") {
-            setup.width = z.num("w").map(tw).unwrap_or(setup.width).clamp(100.0, 3000.0);
-            setup.height = z.num("h").map(tw).unwrap_or(setup.height).clamp(100.0, 3000.0);
+    let last = match body.child("sectPr") {
+        Some(s) => r.section(s, &rels),
+        None => (FlowDoc::default(), false),
+    };
+    r.sections.push(last);
+    Ok(join_sections(blocks, r.sections))
+}
+
+/// Gives every section its part of the text.
+pub(super) fn join_sections(blocks: Vec<Block>, sections: Vec<(FlowDoc, bool)>) -> FlowDoc {
+    let mut parts: Vec<FlowDoc> = Vec::new();
+    let mut settings = sections.into_iter();
+    let mut part: Vec<Block> = Vec::new();
+    let mut finish = |part: Vec<Block>| {
+        let Some((mut d, continuous)) = settings.next() else { return };
+        match parts.last_mut() {
+            // Goes on on the same page, unless the paper changes.
+            Some(p) if continuous && p.setup.width == d.setup.width && p.setup.height == d.setup.height => p.blocks.extend(part),
+            _ => {
+                d.blocks = part;
+                parts.push(d);
+            }
         }
-        if let Some(m) = s.child("pgMar") {
-            let g = |a: &str, d: f32| m.num(a).map(|v| tw(v).abs()).unwrap_or(d);
-            setup.margins = [g("top", 72.0), g("right", 72.0), g("bottom", 72.0), g("left", 72.0)];
-            setup.header_at = g("header", 36.0);
-            setup.footer_at = g("footer", 36.0);
+    };
+    for b in blocks {
+        if matches!(b, Block::Section(_)) {
+            finish(std::mem::take(&mut part));
+        } else {
+            part.push(b);
         }
-        header = r.furniture(s, "headerReference", &rels);
-        footer = r.furniture(s, "footerReference", &rels);
-        title_page = on(s.child("titlePg")) == Some(true);
     }
-    Ok(FlowDoc { setup, blocks, header, footer, title_page })
+    finish(part);
+    let mut first = if parts.is_empty() { FlowDoc::default() } else { parts.remove(0) };
+    first.sections = parts;
+    first
 }
 
 #[cfg(test)]

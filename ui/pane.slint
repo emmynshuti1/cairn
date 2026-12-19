@@ -4,7 +4,7 @@ import { Theme } from "theme.slint";
 import { TipArea } from "tooltip.slint";
 import { Icons } from "icons.slint";
 import { Glyph, IconButton, Field, Spinner, HLine } from "widgets.slint";
-import { PaneState, TabInfo, TabKind, Crumb, Bridge, PaneData, FocusRequest, SearchState, StorageState, DupState } from "state.slint";
+import { PaneState, TabInfo, TabKind, Crumb, Bridge, PaneData, FocusRequest, SearchState, StorageState, DupState, Prefs } from "state.slint";
 import { FileList } from "filelist.slint";
 import { HomeView } from "home.slint";
 import { SearchView } from "search.slint";
@@ -184,7 +184,7 @@ component CrumbButton inherits Rectangle {
     }
 }
 
-component AddressBar inherits Rectangle {
+export component AddressBar inherits Rectangle {
     in property <PaneState> state;
     in property <int> pane;
     property <bool> editing: false;
@@ -206,6 +206,29 @@ component AddressBar inherits Rectangle {
         field.text = root.state.path;
         field.focus-input();
     }
+    // Back to showing the path: after Enter, Esc, the × button, a click
+    // anywhere else, or when another page is opened.
+    function stop-edit() {
+        if editing {
+            editing = false;
+            FocusRequest.field-active = false;
+        }
+    }
+    function place() {
+        FocusRequest.field-x = self.absolute-position.x;
+        FocusRequest.field-y = self.absolute-position.y;
+        FocusRequest.field-w = self.width;
+        // The suggestions below belong to the bar.
+        FocusRequest.field-h = self.height + (PaneData.completion-pane == root.pane && PaneData.completions.length > 0 ? min(PaneData.completions.length, 8) * 28px + 14px : 0px);
+        FocusRequest.field-active = true;
+    }
+    changed editing => { if self.editing { self.place(); } }
+    property <int> suggestions: PaneData.completion-pane == root.pane ? PaneData.completions.length : 0;
+    changed suggestions => { if self.editing { self.place(); } }
+    property <int> leave: FocusRequest.leave-token;
+    changed leave => { stop-edit(); }
+    property <string> shown-path: root.state.path + root.state.title;
+    changed shown-path => { stop-edit(); }
     changed token => {
         if FocusRequest.address-pane == root.pane { start-edit(); }
     }
@@ -284,14 +307,16 @@ component AddressBar inherits Rectangle {
         background: transparent;
         placeholder: "Type a path: C:\\, ~/Documents, /mnt/c/…, %APPDATA%, file:///…";
         edited(t) => { Bridge.address-edited(root.pane, t); }
+        width: root.width - 30px;
+        x: 0px;
         accepted(t) => {
-            root.editing = false;
+            root.stop-edit();
             Bridge.address-submitted(root.pane, t);
             FocusRequest.list-token += 1;
         }
-        escape => { root.editing = false; FocusRequest.list-token += 1; }
+        escape => { root.stop-edit(); FocusRequest.list-token += 1; }
         changed has-focus => {
-            if !self.has-focus { root.editing = false; }
+            if !self.has-focus { root.stop-edit(); }
         }
         key(e) => {
             if e.text == Key.Tab && PaneData.completions.length > 0 && PaneData.completion-pane == root.pane {
@@ -301,6 +326,15 @@ component AddressBar inherits Rectangle {
             }
             return reject;
         }
+    }
+    if root.editing: IconButton {
+        x: parent.width - self.width - 4px;
+        y: (parent.height - self.height) / 2;
+        icon: Icons.close;
+        size: 24px;
+        glyph-size: 12px;
+        tooltip: "Stop typing (Esc)";
+        clicked => { root.stop-edit(); FocusRequest.list-token += 1; }
     }
     if root.editing && PaneData.completion-pane == root.pane && PaneData.completions.length > 0: Rectangle {
         y: parent.height + 4px;
@@ -320,7 +354,7 @@ component AddressBar inherits Rectangle {
                 background: ct.has-hover ? Theme.hover : transparent;
                 ct := TouchArea {
                     clicked => {
-                        root.editing = false;
+                        root.stop-edit();
                         Bridge.address-submitted(root.pane, c);
                         FocusRequest.list-token += 1;
                     }
@@ -332,6 +366,72 @@ component AddressBar inherits Rectangle {
                     Text { text: c; color: Theme.text; vertical-alignment: center; overflow: elide; }
                 }
             }
+        }
+    }
+}
+
+// The box that narrows down what the page shows. In folders it looks into
+// subfolders too, unless that is switched off with the button inside.
+export component FilterBox inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    property <bool> folder: state.kind == TabKind.folder;
+    height: Theme.control-height;
+    field := Field {
+        width: parent.width;
+        has-icon: true;
+        icon: root.state.kind == TabKind.home ? Icons.search : Icons.filter;
+        clearable: !root.folder;
+        room-right: !root.folder ? 0px : self.text != "" ? 48px : 26px;
+        placeholder: root.state.kind == TabKind.home ? "Search"
+            : root.state.kind == TabKind.settings ? "Find a setting"
+            : root.folder ? (Prefs.deep-filter ? "Filter with subfolders" : "Filter this folder")
+            : "Filter";
+        text: root.state.filter;
+        property <int> token: FocusRequest.filter-token;
+        changed token => {
+            if PaneData.active-pane == root.pane { self.focus-input(); }
+        }
+        property <string> outside: root.state.filter;
+        changed outside => { if self.text != self.outside { self.text = self.outside; } }
+        changed has-focus => {
+            if self.has-focus {
+                FocusRequest.field-x = root.absolute-position.x;
+                FocusRequest.field-y = root.absolute-position.y;
+                FocusRequest.field-w = root.width;
+                FocusRequest.field-h = root.height;
+                FocusRequest.field-active = true;
+            } else {
+                FocusRequest.field-active = false;
+            }
+        }
+        edited(t) => { Bridge.filter-changed(root.pane, t); }
+        accepted(t) => { Bridge.filter-accepted(root.pane, t); FocusRequest.list-token += 1; }
+        escape => {
+            self.text = "";
+            Bridge.filter-changed(root.pane, "");
+            FocusRequest.list-token += 1;
+        }
+    }
+    if root.folder: HorizontalLayout {
+        x: parent.width - self.width - 3px;
+        y: (parent.height - self.height) / 2;
+        width: self.preferred-width;
+        height: 24px;
+        if field.text != "": IconButton {
+            icon: Icons.close;
+            size: 22px;
+            glyph-size: 12px;
+            tooltip: "Clear the filter (Esc)";
+            clicked => { field.text = ""; Bridge.filter-changed(root.pane, ""); }
+        }
+        IconButton {
+            icon: Icons.folder;
+            size: 22px;
+            glyph-size: 13px;
+            checked: Prefs.deep-filter;
+            tooltip: Prefs.deep-filter ? "Looks in subfolders too — click for this folder only" : "Looks in this folder only — click to include subfolders";
+            clicked => { Bridge.filter-deep(root.pane, !Prefs.deep-filter); }
         }
     }
 }
@@ -377,27 +477,30 @@ component NavBar inherits Rectangle {
             pane: root.pane;
             horizontal-stretch: 3;
         }
-        if root.state.kind == TabKind.folder || root.state.kind == TabKind.recycle || root.state.kind == TabKind.archive: Rectangle { width: 6px; }
-        if root.state.kind == TabKind.folder || root.state.kind == TabKind.recycle || root.state.kind == TabKind.archive: filter := Field {
-            min-width: 110px;
-            max-width: 230px;
+        // The search page has its own box.
+        if root.state.kind != TabKind.search: Rectangle { width: 6px; }
+        if root.state.kind != TabKind.search: FilterBox {
+            min-width: 120px;
+            max-width: 260px;
             horizontal-stretch: 1;
-            has-icon: true;
-            icon: Icons.filter;
-            placeholder: "Filter this folder";
-            text: root.state.filter;
-            property <int> token: FocusRequest.filter-token;
-            changed token => {
-                if PaneData.active-pane == root.pane { self.focus-input(); }
-            }
-            edited(t) => { Bridge.filter-changed(root.pane, t); }
-            accepted => { FocusRequest.list-token += 1; }
-            escape => {
-                self.text = "";
-                Bridge.filter-changed(root.pane, "");
-                FocusRequest.list-token += 1;
-            }
+            state: root.state;
+            pane: root.pane;
         }
+    }
+}
+
+// A folder's own note, above its files.
+component NoteStrip inherits Rectangle {
+    in property <string> text;
+    background: Theme.warning.with-alpha(Theme.dark ? 0.13 : 0.10);
+    height: strip.preferred-height;
+    TipArea { tip: "Edit the note"; mouse-cursor: pointer; clicked => { Bridge.command("folder-note"); } }
+    strip := HorizontalLayout {
+        padding: 7px;
+        padding-left: 14px;
+        spacing: 9px;
+        Glyph { source: Icons.documents; width: 14px; height: 14px; y: 1px; tint: Theme.warning; }
+        Text { text: root.text; color: Theme.text; font-size: Theme.font-small + 0.5px; wrap: word-wrap; max-height: 64px; overflow: elide; horizontal-stretch: 1; }
     }
 }
 
@@ -433,6 +536,7 @@ export component PaneView inherits Rectangle {
             pane: root.pane;
         }
         HLine { }
+        if root.state.kind == TabKind.folder && root.state.note != "": NoteStrip { text: root.state.note; }
         Rectangle {
             vertical-stretch: 1;
             if root.state.kind == TabKind.folder: FileList {

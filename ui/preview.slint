@@ -461,6 +461,7 @@ component GoTo inherits HorizontalLayout {
         accessible-role: text-input;
         accessible-label: "Go to " + PreviewData.unit;
         input := TextInput {
+            accessible-role: none;
             x: 4px;
             width: parent.width - 8px;
             horizontal-alignment: center;

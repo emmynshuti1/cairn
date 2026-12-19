@@ -10,7 +10,6 @@ component PlaceCard inherits Card {
     in property <PlaceItem> item;
     in property <int> pane;
     interactive: true;
-    height: 64px;
     clicked => { Bridge.navigate(pane, item.path); }
     right-clicked(x, y) => { Bridge.place-context(item.path, "quick", self.absolute-position.x + x, self.absolute-position.y + y); }
     accessible-role: button;
@@ -39,11 +38,40 @@ component PlaceCard inherits Card {
     }
 }
 
+// Pinned folders and drives as one line each.
+component PlaceLine inherits Rectangle {
+    in property <PlaceItem> item;
+    in property <int> pane;
+    in property <string> kind;
+    height: 38px;
+    border-radius: 6px * Theme.corner-scale;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: item.label;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Bridge.navigate(root.pane, root.item.path); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                Bridge.place-context(root.item.path, root.kind, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+        Glyph { source: Icons.for-place(root.item.kind); width: 18px; height: 18px; y: (parent.height - self.height) / 2; tint: root.kind == "drive" ? Theme.accent : Theme.category-color(0); }
+        Text { text: root.item.label; color: Theme.text; width: 220px; overflow: elide; vertical-alignment: center; }
+        if root.item.usage >= 0: UsageBar { value: root.item.usage; warn: root.item.warn; width: 120px; y: (parent.height - self.height) / 2; }
+        Text { text: root.item.detail; color: root.item.warn ? Theme.danger : Theme.text-faint; font-size: Theme.font-small; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+    }
+}
+
 component DriveCard inherits Card {
     in property <PlaceItem> item;
     in property <int> pane;
     interactive: true;
-    height: 92px;
     clicked => { Bridge.navigate(pane, item.path); }
     right-clicked(x, y) => { Bridge.place-context(item.path, "drive", self.absolute-position.x + x, self.absolute-position.y + y); }
     accessible-role: button;
@@ -220,7 +248,8 @@ component WorkspacesSection inherits VerticalLayout {
             Text { text: "Ctrl+\\  —  split view, F6 to switch panes"; color: Theme.text-muted; font-size: Theme.font-small; }
             Text { text: "Ctrl+`  —  terminal tabs: PowerShell, Git Bash, Ubuntu and more"; color: Theme.text-muted; font-size: Theme.font-small; }
             if Prefs.hotkey-supported: Text { text: "Ctrl+Alt+E  —  open Cairn from anywhere"; color: Theme.text-muted; font-size: Theme.font-small; }
-            Text { text: "Ctrl+L  —  paste any path, even /mnt/c/… or file:///"; color: Theme.text-muted; font-size: Theme.font-small; }
+            Text { text: "Space  —  look at a file in large without opening it"; color: Theme.text-muted; font-size: Theme.font-small; }
+            Text { text: "Ctrl+V  —  copied text and pictures become a file"; color: Theme.text-muted; font-size: Theme.font-small; }
             Text { text: "Ctrl+Z  —  undo; see everything in Operations → History"; color: Theme.text-muted; font-size: Theme.font-small; }
         }
     }
@@ -229,7 +258,9 @@ component WorkspacesSection inherits VerticalLayout {
 export component HomeView inherits Rectangle {
     in property <int> pane;
     background: Theme.surface;
-    property <int> cols: max(1, floor((self.width - 48px) / 230px));
+    property <bool> lines: HomeData.view == 1;
+    property <bool> large: HomeData.view == 2;
+    property <int> cols: max(1, floor((self.width - 48px) / (large ? 330px : 230px)));
 
     ScrollView {
         content-height: content.preferred-height;
@@ -289,27 +320,35 @@ export component HomeView inherits Rectangle {
                 text: "Pin folders with right-click → Pin to Quick access.";
                 color: Theme.text-muted;
             }
-            for r in Prefs.home-quick ? Math.ceil(HomeData.quick.length / root.cols) : 0: HorizontalLayout {
+            if Prefs.home-quick && root.lines && HomeData.quick.length > 0: Card {
+                VerticalLayout { padding: 6px; for q in HomeData.quick: PlaceLine { item: q; pane: root.pane; kind: "quick"; } }
+            }
+            for r in Prefs.home-quick && !root.lines ? Math.ceil(HomeData.quick.length / root.cols) : 0: HorizontalLayout {
                 spacing: 10px;
                 for c in root.cols: Rectangle {
                     horizontal-stretch: 1;
                     if r * root.cols + c < HomeData.quick.length: PlaceCard {
                         item: HomeData.quick[r * root.cols + c];
                         pane: root.pane;
+                        height: parent.height;
                     }
-                    height: 64px;
+                    height: root.large ? 92px : 64px;
                 }
             }
 
             if Prefs.home-drives: SectionTitle { text: "DRIVES"; }
-            for r in Prefs.home-drives ? Math.ceil(HomeData.drives.length / root.cols) : 0: HorizontalLayout {
+            if Prefs.home-drives && root.lines: Card {
+                VerticalLayout { padding: 6px; for d in HomeData.drives-found: PlaceLine { item: d; pane: root.pane; kind: "drive"; } }
+            }
+            for r in Prefs.home-drives && !root.lines ? Math.ceil(HomeData.drives-found.length / root.cols) : 0: HorizontalLayout {
                 spacing: 10px;
                 for c in root.cols: Rectangle {
                     horizontal-stretch: 1;
-                    height: 92px;
-                    if r * root.cols + c < HomeData.drives.length: DriveCard {
-                        item: HomeData.drives[r * root.cols + c];
+                    height: root.large ? 112px : 92px;
+                    if r * root.cols + c < HomeData.drives-found.length: DriveCard {
+                        item: HomeData.drives-found[r * root.cols + c];
                         pane: root.pane;
+                        height: parent.height;
                     }
                 }
             }

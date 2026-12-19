@@ -58,6 +58,17 @@ export global Theme {
         return dark ? #8C96A1 : #76808A;
     }
 
+    // Colour tags, 1 to 7.
+    public pure function tag-color(i: int) -> color {
+        if i == 1 { return #E5534B; }
+        if i == 2 { return #E8913A; }
+        if i == 3 { return #E3C23C; }
+        if i == 4 { return #4CAF6E; }
+        if i == 5 { return #4A90E2; }
+        if i == 6 { return #A56BD6; }
+        return #8C96A1;
+    }
+
     // Distinct, muted hues for folder tiles in the storage treemap.
     public pure function tile-color(i: int) -> color {
         let k = Math.mod(i, 6);

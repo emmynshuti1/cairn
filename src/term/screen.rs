@@ -98,6 +98,11 @@ pub struct Screen {
     pub app_cursor: bool,
     /// Pasted text should be wrapped in bracketed-paste markers.
     pub bracketed_paste: bool,
+    /// What the program wants to know about the mouse: 0 nothing, 1 clicks,
+    /// 2 also dragging, 3 every movement.
+    pub mouse: u8,
+    /// Positions as numbers ("SGR"); the older way ends at column 223.
+    mouse_sgr: bool,
     /// Answers to questions the program asked the terminal; send them back.
     pub replies: Vec<u8>,
     /// Bumped on every change, so the UI knows when to redraw.
@@ -130,9 +135,38 @@ impl Screen {
             osc: Vec::new(),
             app_cursor: false,
             bracketed_paste: false,
+            mouse: 0,
+            mouse_sgr: false,
             replies: Vec::new(),
             generation: 0,
         }
+    }
+
+    /// Shows the second screen that full-screen programs use.
+    pub fn full_screen(&self) -> bool {
+        self.saved_main.is_some()
+    }
+
+    /// What to send for a mouse event, if the program asked for it.
+    /// `button`: 0 left, 1 middle, 2 right, 3 none, 64 wheel up, 65 wheel
+    /// down; `held`: shift 4, alt 8, control 16.
+    pub fn mouse_event(&self, button: u8, down: bool, moved: bool, col: usize, row: usize, held: u8) -> Option<Vec<u8>> {
+        let wanted = match (moved, button) {
+            _ if self.mouse == 0 => false,
+            (false, _) => true,
+            (true, 3) => self.mouse == 3,
+            (true, _) => self.mouse >= 2,
+        };
+        if !wanted || col >= self.cols || row >= self.rows {
+            return None;
+        }
+        let code = button + held + if moved { 32 } else { 0 };
+        if self.mouse_sgr {
+            return Some(format!("\x1b[<{code};{};{}{}", col + 1, row + 1, if down || moved { 'M' } else { 'm' }).into_bytes());
+        }
+        // The older form can't say which button was let go.
+        let code = if down || moved { code } else { 3 + held };
+        (col < 223 && row < 223).then(|| vec![0x1B, b'[', b'M', 32 + code, 33 + col as u8, 33 + row as u8])
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -479,6 +513,10 @@ impl Screen {
                         1 => self.app_cursor = on,
                         25 => self.cursor_visible = on,
                         2004 => self.bracketed_paste = on,
+                        1000 => self.mouse = on as u8,
+                        1002 => self.mouse = if on { 2 } else { 0 },
+                        1003 => self.mouse = if on { 3 } else { 0 },
+                        1006 => self.mouse_sgr = on,
                         1049 | 1047 | 47 => self.alt_screen(on),
                         _ => {}
                     }
@@ -708,6 +746,26 @@ mod tests {
         assert_eq!(s.line_text(0), "café ✓");
         s.feed(b"\x1b[?1049hfull\x1b[?1049l");
         assert_eq!(s.line_text(0), "café ✓");
+    }
+
+    #[test]
+    fn programs_get_the_mouse_when_they_ask() {
+        let mut s = Screen::new(80, 24);
+        assert_eq!(s.mouse_event(0, true, false, 4, 2, 0), None);
+        s.feed(b"\x1b[?1000h");
+        assert_eq!(s.mouse_event(0, true, false, 4, 2, 0).unwrap(), b"\x1b[M %#");
+        assert_eq!(s.mouse_event(0, false, false, 4, 2, 0).unwrap(), b"\x1b[M#%#");
+        assert_eq!(s.mouse_event(0, true, true, 5, 2, 0), None, "dragging wasn't asked for");
+        s.feed(b"\x1b[?1002h\x1b[?1006h");
+        assert_eq!(s.mouse_event(0, true, true, 5, 2, 0).unwrap(), b"\x1b[<32;6;3M");
+        assert_eq!(s.mouse_event(2, false, false, 5, 2, 16).unwrap(), b"\x1b[<18;6;3m");
+        assert_eq!(s.mouse_event(64, true, false, 0, 0, 0).unwrap(), b"\x1b[<64;1;1M");
+        assert_eq!(s.mouse_event(3, true, true, 5, 2, 0), None);
+        s.feed(b"\x1b[?1003h");
+        assert_eq!(s.mouse_event(3, true, true, 5, 2, 0).unwrap(), b"\x1b[<35;6;3M");
+        assert_eq!(s.mouse_event(0, true, false, 80, 2, 0), None, "outside");
+        s.feed(b"\x1b[?1003l");
+        assert_eq!(s.mouse_event(0, true, false, 4, 2, 0), None);
     }
 
     #[test]

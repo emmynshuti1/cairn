@@ -1,5 +1,5 @@
-//! Background directory loader. Each request carries an id whose lowest bit
-//! is the pane index. A listing stops early when the same pane asks for a
+//! Background directory loader. Each request carries an id whose two lowest
+//! bits are the pane index (0 and 1: the panes, 2: the open/save dialog). A listing stops early when the same pane asks for a
 //! newer one, and the UI ignores results whose id is no longer current, so a
 //! slow folder never blocks navigation.
 
@@ -23,13 +23,13 @@ pub enum ListEvent {
 
 pub struct DirLoader {
     tx: Sender<ListRequest>,
-    latest: Arc<[AtomicU64; 2]>,
+    latest: Arc<[AtomicU64; 4]>,
 }
 
 impl DirLoader {
     pub fn new(sink: impl Fn(ListEvent) + Send + 'static) -> DirLoader {
         let (tx, rx) = channel::<ListRequest>();
-        let latest = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let latest = Arc::new([const { AtomicU64::new(0) }; 4]);
         let thread_latest = latest.clone();
         std::thread::Builder::new()
             .name("cairn-dirloader".into())
@@ -38,19 +38,19 @@ impl DirLoader {
         DirLoader { tx, latest }
     }
 
-    /// Queues a listing. Ids must increase per pane; bit 0 is the pane.
+    /// Queues a listing. Ids must increase per pane; bits 0 and 1 are the pane.
     pub fn request(&self, id: u64, path: PathBuf) {
-        self.latest[(id & 1) as usize].store(id, Ordering::SeqCst);
+        self.latest[(id & 3) as usize].store(id, Ordering::SeqCst);
         let _ = self.tx.send(ListRequest { id, path });
     }
 }
 
-fn loader_thread(rx: Receiver<ListRequest>, sink: impl Fn(ListEvent), latest: Arc<[AtomicU64; 2]>) {
+fn loader_thread(rx: Receiver<ListRequest>, sink: impl Fn(ListEvent), latest: Arc<[AtomicU64; 4]>) {
     while let Ok(req) = rx.recv() {
-        if latest[(req.id & 1) as usize].load(Ordering::SeqCst) != req.id {
+        if latest[(req.id & 3) as usize].load(Ordering::SeqCst) != req.id {
             continue; // superseded before it started
         }
-        list_dir(&req, &sink, &latest[(req.id & 1) as usize]);
+        list_dir(&req, &sink, &latest[(req.id & 3) as usize]);
     }
 }
 
@@ -134,14 +134,14 @@ mod tests {
         let got: Arc<Mutex<Vec<ListEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let sink_got = got.clone();
         let loader = DirLoader::new(move |ev| sink_got.lock().unwrap().push(ev));
-        loader.request(2, dir.clone()); // pane 0
-        loader.request(3, dir.join("does-not-exist")); // pane 1
+        loader.request(4, dir.clone()); // pane 0
+        loader.request(5, dir.join("does-not-exist")); // pane 1
         let start = Instant::now();
         loop {
             {
                 let ev = got.lock().unwrap();
-                let a = ev.iter().any(|e| matches!(e, ListEvent::Error { id: 3, .. }));
-                let b = ev.iter().any(|e| matches!(e, ListEvent::Batch { id: 2, done: true, .. }));
+                let a = ev.iter().any(|e| matches!(e, ListEvent::Error { id: 5, .. }));
+                let b = ev.iter().any(|e| matches!(e, ListEvent::Batch { id: 4, done: true, .. }));
                 if (a && b) || start.elapsed() > Duration::from_secs(5) {
                     break;
                 }
@@ -149,9 +149,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let events = got.lock().unwrap();
-        let total: usize = events.iter().map(|e| match e { ListEvent::Batch { id: 2, entries, .. } => entries.len(), _ => 0 }).sum();
+        let total: usize = events.iter().map(|e| match e { ListEvent::Batch { id: 4, entries, .. } => entries.len(), _ => 0 }).sum();
         assert_eq!(total, 51, "different panes never cancel each other");
-        assert!(events.iter().any(|e| matches!(e, ListEvent::Error { id: 3, .. })));
+        assert!(events.iter().any(|e| matches!(e, ListEvent::Error { id: 5, .. })));
         drop(events);
         std::fs::remove_dir_all(&dir).unwrap();
     }

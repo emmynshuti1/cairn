@@ -39,6 +39,12 @@ pub fn data_dir() -> PathBuf {
     base.unwrap_or_else(|| PathBuf::from(".cairn"))
 }
 
+/// The form of a path used to look up tags and notes: on Windows and macOS
+/// names that differ only in case are the same file.
+pub fn tag_key(p: &Path) -> PathBuf {
+    if cfg!(any(windows, target_os = "macos")) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() }
+}
+
 fn ms(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
 }
@@ -61,10 +67,12 @@ pub struct RecentEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderView {
     pub view: i32,
-    pub sort: i32,
-    pub asc: bool,
-    /// Column widths: name, modified, type, size, created, folder.
-    pub widths: Vec<f32>,
+    /// Sort order, like "1-,0+" (column number and direction).
+    pub order: String,
+    /// Column the items are grouped by, -1 for none.
+    pub group: i32,
+    /// Columns and widths, see [`crate::fs::columns::parse_layout`].
+    pub columns: String,
 }
 
 pub struct Workspace {
@@ -91,8 +99,15 @@ impl Db {
                  summary TEXT NOT NULL, effects TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS index_roots(path TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS folder_views(path TEXT PRIMARY KEY COLLATE NOCASE, view INTEGER NOT NULL, sort INTEGER NOT NULL,
-                 asc INTEGER NOT NULL, widths TEXT NOT NULL, updated INTEGER NOT NULL);",
+                 asc INTEGER NOT NULL, widths TEXT NOT NULL, updated INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS tags(path TEXT PRIMARY KEY, mask INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS notes(path TEXT PRIMARY KEY, text TEXT NOT NULL, updated INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS saved_searches(name TEXT PRIMARY KEY, data TEXT NOT NULL, position INTEGER NOT NULL);",
         )?;
+        // Columns added in 0.4; an error means they are already there.
+        for c in ["second TEXT NOT NULL DEFAULT ''", "grouping INTEGER NOT NULL DEFAULT -1"] {
+            let _ = conn.execute(&format!("ALTER TABLE folder_views ADD COLUMN {c}"), []);
+        }
         Ok(Db { conn })
     }
 
@@ -274,9 +289,10 @@ impl Db {
 
     pub fn folder_view(&self, path: &Path) -> Option<FolderView> {
         self.conn
-            .query_row("SELECT view, sort, asc, widths FROM folder_views WHERE path = ?1", params![path.to_string_lossy()], |r| {
-                let widths: String = r.get(3)?;
-                Ok(FolderView { view: r.get(0)?, sort: r.get(1)?, asc: r.get::<_, i64>(2)? != 0, widths: widths.split(',').filter_map(|w| w.parse().ok()).collect() })
+            .query_row("SELECT view, sort, asc, widths, second, grouping FROM folder_views WHERE path = ?1", params![path.to_string_lossy()], |r| {
+                let (sort, asc, second): (i32, bool, String) = (r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(4)?);
+                let first = format!("{sort}{}", if asc { '+' } else { '-' });
+                Ok(FolderView { view: r.get(0)?, order: if second.is_empty() { first } else { format!("{first},{second}") }, group: r.get(5)?, columns: r.get(3)? })
             })
             .optional()
             .ok()
@@ -284,14 +300,81 @@ impl Db {
     }
 
     pub fn set_folder_view(&self, path: &Path, v: &FolderView) {
-        let widths = v.widths.iter().map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(",");
+        let (first, second) = v.order.split_once(',').unwrap_or((&v.order, ""));
+        let sort: i32 = first.trim_end_matches(['+', '-']).parse().unwrap_or(0);
         let _ = self.conn.execute(
-            "INSERT INTO folder_views(path, view, sort, asc, widths, updated) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(path) DO UPDATE SET view = excluded.view, sort = excluded.sort, asc = excluded.asc, widths = excluded.widths, updated = excluded.updated",
-            params![path.to_string_lossy(), v.view, v.sort, v.asc as i64, widths, ms(SystemTime::now())],
+            "INSERT INTO folder_views(path, view, sort, asc, widths, updated, second, grouping) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(path) DO UPDATE SET view = excluded.view, sort = excluded.sort, asc = excluded.asc, widths = excluded.widths, updated = excluded.updated, second = excluded.second, grouping = excluded.grouping",
+            params![path.to_string_lossy(), v.view, sort, !first.ends_with('-') as i64, v.columns, ms(SystemTime::now()), second, v.group],
         );
         // Remember at most 5,000 folders.
         let _ = self.conn.execute("DELETE FROM folder_views WHERE path NOT IN (SELECT path FROM folder_views ORDER BY updated DESC LIMIT 5000)", []);
+    }
+
+    // ---- tags ---------------------------------------------------------------
+
+    /// All tagged items: path in lower case (as compared on this system) → colours.
+    pub fn tags(&self) -> HashMap<PathBuf, u8> {
+        let Ok(mut stmt) = self.conn.prepare("SELECT path, mask FROM tags") else { return HashMap::new() };
+        stmt.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, i64>(1)? as u8))).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+
+    /// `path` must be in the form of [`tag_key`].
+    pub fn set_tags(&self, path: &Path, mask: u8) {
+        let p = path.to_string_lossy();
+        let _ = if mask == 0 {
+            self.conn.execute("DELETE FROM tags WHERE path = ?1", params![p])
+        } else {
+            self.conn.execute("INSERT INTO tags(path, mask) VALUES(?1, ?2) ON CONFLICT(path) DO UPDATE SET mask = excluded.mask", params![p, mask as i64])
+        };
+    }
+
+    // ---- folder notes ---------------------------------------------------------
+
+    pub fn note(&self, folder: &Path) -> String {
+        self.conn.query_row("SELECT text FROM notes WHERE path = ?1", params![tag_key(folder).to_string_lossy()], |r| r.get(0)).optional().ok().flatten().unwrap_or_default()
+    }
+
+    pub fn set_note(&self, folder: &Path, text: &str) {
+        let p = tag_key(folder).to_string_lossy().into_owned();
+        let _ = if text.trim().is_empty() {
+            self.conn.execute("DELETE FROM notes WHERE path = ?1", params![p])
+        } else {
+            self.conn.execute("INSERT INTO notes(path, text, updated) VALUES(?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET text = excluded.text, updated = excluded.updated", params![p, text.trim(), ms(SystemTime::now())])
+        };
+    }
+
+    /// Tags and notes follow an item that was renamed or moved, together with
+    /// everything inside it.
+    pub fn move_marks(&self, from: &Path, to: &Path) {
+        let (from, to) = (tag_key(from), tag_key(to));
+        for table in ["tags", "notes"] {
+            let Ok(mut stmt) = self.conn.prepare(&format!("SELECT path FROM {table}")) else { continue };
+            let hits: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().filter(|p| Path::new(p).starts_with(&from)).collect()).unwrap_or_default();
+            for old in hits {
+                let rest = Path::new(&old).strip_prefix(&from).unwrap_or(Path::new("")).to_path_buf();
+                let new = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+                let _ = self.conn.execute(&format!("UPDATE OR REPLACE {table} SET path = ?1 WHERE path = ?2"), params![new.to_string_lossy(), old]);
+            }
+        }
+    }
+
+    // ---- saved searches ---------------------------------------------------------
+
+    pub fn saved_searches(&self) -> Vec<(String, String)> {
+        let Ok(mut stmt) = self.conn.prepare("SELECT name, data FROM saved_searches ORDER BY position, name") else { return vec![] };
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+
+    pub fn save_search(&self, name: &str, data: &str) {
+        let _ = self.conn.execute(
+            "INSERT INTO saved_searches(name, data, position) VALUES(?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM saved_searches)) ON CONFLICT(name) DO UPDATE SET data = excluded.data",
+            params![name, data],
+        );
+    }
+
+    pub fn delete_search(&self, name: &str) {
+        let _ = self.conn.execute("DELETE FROM saved_searches WHERE name = ?1", params![name]);
     }
 
     // ---- index roots ------------------------------------------------------
@@ -351,9 +434,39 @@ mod tests {
     fn folder_views() {
         let db = Db::open_in_memory().unwrap();
         assert!(db.folder_view(Path::new(r"C:\x")).is_none());
-        let v = FolderView { view: 2, sort: 3, asc: false, widths: vec![300.0, 150.0, 120.0, 90.0, 150.0, 260.0] };
+        let v = FolderView { view: 2, order: "3-,0+".into(), group: 1, columns: "0:300,3:90".into() };
         db.set_folder_view(Path::new(r"C:\X"), &v);
         assert_eq!(db.folder_view(Path::new(r"c:\x")), Some(v));
+        // A view saved by an older version.
+        db.conn.execute("INSERT INTO folder_views(path, view, sort, asc, widths, updated) VALUES('C:\\old', 1, 1, 0, '300,150,120,90,150,260', 1)", []).unwrap();
+        let old = db.folder_view(Path::new(r"C:\old")).unwrap();
+        assert_eq!((old.order.as_str(), old.group, old.view), ("1-", -1, 1));
+    }
+
+    #[test]
+    fn tags_notes_and_searches() {
+        let db = Db::open_in_memory().unwrap();
+        let base = Path::new(if cfg!(windows) { r"C:\Work" } else { "/work" });
+        let key = |p: PathBuf| tag_key(&p);
+        db.set_tags(&key(base.join("plan.txt")), 0b101);
+        db.set_tags(&key(base.join("sub").join("a.txt")), 1);
+        db.set_note(base, "  Ask before deleting ");
+        assert_eq!(db.note(base), "Ask before deleting");
+        // Renaming the folder takes everything along; a similar name stays.
+        db.set_tags(&key(base.with_file_name("Work2").join("x")), 2);
+        let new = base.with_file_name("Projects");
+        db.move_marks(base, &new);
+        let t = db.tags();
+        assert_eq!((t.get(&key(new.join("plan.txt"))), t.get(&key(new.join("sub").join("a.txt")))), (Some(&0b101), Some(&1)));
+        assert_eq!((t.get(&key(base.with_file_name("Work2").join("x"))), t.len()), (Some(&2), 3));
+        assert_eq!((db.note(&new).as_str(), db.note(base).as_str()), ("Ask before deleting", ""));
+        db.set_tags(&key(new.join("plan.txt")), 0);
+        assert_eq!(db.tags().len(), 2);
+        db.save_search("Big files", "q=size:>1gb");
+        db.save_search("Big files", "q=size:>2gb");
+        assert_eq!(db.saved_searches(), vec![("Big files".to_string(), "q=size:>2gb".to_string())]);
+        db.delete_search("Big files");
+        assert!(db.saved_searches().is_empty());
     }
 
     #[test]

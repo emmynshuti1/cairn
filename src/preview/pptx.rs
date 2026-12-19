@@ -13,7 +13,7 @@ use super::flow::*;
 use super::ooxml::*;
 use super::scene::{Border, Fill, Item, Page, Rgb};
 
-const MAX_SLIDES: usize = 400;
+const MAX_SLIDES: usize = 1000;
 
 /// Paragraph and run defaults of one outline level.
 #[derive(Clone, Default)]
@@ -69,14 +69,29 @@ struct Ctx<'p> {
 }
 
 #[derive(Clone, Copy)]
-struct Frame {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    rot: f32,
-    flip_h: bool,
-    flip_v: bool,
+pub(super) struct Frame {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub rot: f32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+impl Frame {
+    /// Turns and mirrors a shape around its middle.
+    pub fn spin(&self) -> Transform {
+        let (cx, cy) = (self.x + self.w / 2.0, self.y + self.h / 2.0);
+        let mut t = Transform::identity();
+        if self.rot != 0.0 {
+            t = t.pre_concat(Transform::from_rotate_at(self.rot, cx, cy));
+        }
+        if self.flip_h || self.flip_v {
+            t = t.pre_translate(cx, cy).pre_scale(if self.flip_h { -1.0 } else { 1.0 }, if self.flip_v { -1.0 } else { 1.0 }).pre_translate(-cx, -cy);
+        }
+        t
+    }
 }
 
 /// Maps a group's child coordinates to the slide.
@@ -253,7 +268,7 @@ enum FillKind {
 
 /// Built-in shapes drawn from their bounding box; anything unusual is a
 /// rectangle, which keeps its text in the right place.
-fn preset(name: &str, f: &Frame, geom: Option<Node>) -> Option<tiny_skia::Path> {
+pub(super) fn preset(name: &str, f: &Frame, geom: Option<Node>) -> Option<tiny_skia::Path> {
     let adj = |i: usize, d: f32| {
         geom.and_then(|g| g.child("avLst"))
             .and_then(|a| a.kids("gd").nth(i))
@@ -406,7 +421,8 @@ impl SlideBuilder<'_, '_, '_> {
     fn tree(&mut self, tree: Node, rels: &Rels, space: Space, parents: &[&Document], skip_placeholders: bool, group_fill: Option<&Fill>) {
         for n in tree.children().filter(|n| n.is_element()) {
             match n.tag_name().name() {
-                "sp" | "cxnSp" => {
+                // "wsp" and "wgp" are the same things in Word.
+                "sp" | "cxnSp" | "wsp" => {
                     if skip_placeholders && ph_of(n).is_some() {
                         continue;
                     }
@@ -414,7 +430,8 @@ impl SlideBuilder<'_, '_, '_> {
                 }
                 "pic" => self.picture(n, rels, space, parents),
                 "graphicFrame" => self.graphic(n, rels, space),
-                "grpSp" => {
+                "wpc" => self.tree(n, rels, space, parents, skip_placeholders, group_fill),
+                "grpSp" | "wgp" => {
                     let x = n.child("grpSpPr").and_then(|p| p.child("xfrm"));
                     let mut inner = space;
                     if let Some(x) = x {
@@ -430,7 +447,9 @@ impl SlideBuilder<'_, '_, '_> {
                     self.tree(n, rels, inner, parents, skip_placeholders, gf.as_ref().or(group_fill));
                 }
                 "AlternateContent" => {
-                    if let Some(c) = n.child("Fallback").filter(|f| f.children().any(|c| c.is_element())).or(n.child("Choice")) {
+                    // Equations are in the first version; the second has a picture of them.
+                    let maths = n.child("Choice").filter(|c| c.att("Requires").is_some_and(|r| r.contains("a14")));
+                    if let Some(c) = maths.or(n.child("Fallback").filter(|f| f.children().any(|c| c.is_element()))).or(n.child("Choice")) {
                         self.tree(c, rels, space, parents, skip_placeholders, group_fill);
                     }
                 }
@@ -481,18 +500,7 @@ impl SlideBuilder<'_, '_, '_> {
         let geom = pr.and_then(|p| p.child("prstGeom"));
         let name = geom.and_then(|g| g.att("prst")).unwrap_or(if is_line { "line" } else { "rect" });
         let path = pr.and_then(|p| p.child("custGeom")).and_then(|g| custom(g, &f)).or_else(|| preset(name, &f, geom));
-        let spin = {
-            let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
-            let mut t = Transform::identity();
-            if f.rot != 0.0 {
-                t = t.pre_concat(Transform::from_rotate_at(f.rot, cx, cy));
-            }
-            if f.flip_h || f.flip_v {
-                t = t.pre_translate(cx, cy).pre_scale(if f.flip_h { -1.0 } else { 1.0 }, if f.flip_v { -1.0 } else { 1.0 }).pre_translate(-cx, -cy);
-            }
-            t
-        };
-        if let Some(path) = path.and_then(|p| p.transform(spin)) {
+        if let Some(path) = path.and_then(|p| p.transform(f.spin())) {
             let path = Arc::new(path);
             let shadow = pr.and_then(|p| p.child("effectLst")).is_some_and(|e| e.child("outerShdw").is_some());
             match fill {
@@ -523,6 +531,8 @@ impl SlideBuilder<'_, '_, '_> {
             levels = self.ctx.levels(i.child("txBody").and_then(|t| t.child("lstStyle")), levels);
         }
         levels = self.ctx.levels(tx.child("lstStyle"), levels);
+        // SmartArt gives its text a box of its own.
+        let f = sp.child("txXfrm").and_then(frame).map(|t| space.apply(t)).unwrap_or(f);
         let body: Vec<Node> = std::iter::once(tx.child("bodyPr")).chain(inherited.iter().map(|i| i.child("txBody").and_then(|t| t.child("bodyPr")))).flatten().collect();
         self.text_box(tx, rels, &body, &levels, f);
     }
@@ -567,6 +577,17 @@ impl SlideBuilder<'_, '_, '_> {
                     None => style(&rl),
                 };
                 match r.tag_name().name() {
+                    "m" | "AlternateContent" | "oMath" | "oMathPara" => {
+                        let Some(m) = (if r.tag_name().name().starts_with("oMath") { Some(r) } else { r.find("oMathPara").or(r.find("oMath")) }) else { continue };
+                        // Equations take their size and colour from their first run.
+                        if let Some(rp) = m.descendants().find(|d| d.is_element() && d.tag_name().name() == "rPr" && d.att("sz").is_some()) {
+                            self.ctx.run_into(rp, &mut rl);
+                            st = style(&rl);
+                        }
+                        if let Some(d) = super::math::layout(m, &st, &mut Layouter::new(self.fs)) {
+                            inlines.push(Inline::Word(Rc::new(d), st));
+                        }
+                    }
                     "r" => inlines.push(Inline::Text(r.child("t").and_then(|t| t.text()).unwrap_or("").to_string(), st)),
                     "br" => inlines.push(Inline::Text("\n".into(), st)),
                     "fld" => {
@@ -646,6 +667,10 @@ impl SlideBuilder<'_, '_, '_> {
             }
             y += fr.h;
         }
+        // Space after the last paragraph doesn't push the text up.
+        if let Some(Block::Para(p)) = blocks.last() {
+            y -= p.after;
+        }
         let top = match anchor {
             "ctr" => ti + (bh - ti - bi - y) / 2.0,
             "b" => bh - bi - y,
@@ -662,15 +687,21 @@ impl SlideBuilder<'_, '_, '_> {
                 _ => li,
             }
         };
-        let turned = vertical.is_some() || f.rot.rem_euclid(360.0) > 1.0;
-        for mut it in items {
-            it.shift(f.x + dx, f.y + top);
-            if turned {
-                // Turned text isn't rotated glyph by glyph; it is kept
-                // readable at the middle of its shape instead.
-                it.shift((f.w - bw) / 2.0, (f.h - bh) / 2.0);
+        let upright = body.first().is_some_and(|b| matches!(b.att("upright"), Some("1" | "true")));
+        let angle = match vertical {
+            Some("vert270") => 270.0,
+            Some(_) => 90.0,
+            None => 0.0,
+        } + if upright { 0.0 } else { f.rot + if f.flip_v { 180.0 } else { 0.0 } };
+        // Laid out in a box with the same middle, then turned around it.
+        let (x, y) = (f.x + (f.w - bw) / 2.0, f.y + (f.h - bh) / 2.0);
+        items.iter_mut().for_each(|it| it.shift(x + dx, y + top));
+        if angle.rem_euclid(360.0) > 0.5 && angle.rem_euclid(360.0) < 359.5 {
+            if !items.is_empty() {
+                self.page.items.push(Item::Turned { items, angle, cx: f.x + f.w / 2.0, cy: f.y + f.h / 2.0 });
             }
-            self.page.items.push(it);
+        } else {
+            self.page.items.append(&mut items);
         }
     }
 
@@ -719,8 +750,83 @@ impl SlideBuilder<'_, '_, '_> {
             self.page.items.push(Item::Image { x: f.x, y: f.y, w: f.w, h: f.h, img, rotate: 0.0 });
             return;
         }
+        let chart = data.and_then(|d| d.find("chart")).and_then(|c| c.att("id")).and_then(|id| rels.get(id)).and_then(|(p, _)| self.ctx.pkg.text(p)).and_then(|x| super::chart::Chart::parse(&x, &self.ctx.theme));
+        if let Some(c) = chart {
+            let items = c.draw(&mut Layouter::new(self.fs), &self.ctx.theme, f.w, f.h);
+            self.page.items.extend(items.into_iter().map(|mut i| {
+                i.shift(f.x, f.y);
+                i
+            }));
+            return;
+        }
+        if let Some(r) = data.and_then(|d| d.find("relIds")) {
+            if self.smart_art(r, rels, f) {
+                return;
+            }
+        }
         let uri = data.and_then(|d| d.att("uri")).unwrap_or("");
         self.labelled_box(f, if uri.contains("chart") { "Chart" } else if uri.contains("diagram") { "Diagram" } else { "Object" });
+    }
+
+    /// Office keeps a drawn copy of every SmartArt diagram next to its data.
+    fn smart_art(&mut self, ids: Node, rels: &Rels, f: Frame) -> bool {
+        let Some(data_part) = ids.att("dm").and_then(|id| rels.get(id)).map(|r| r.0.clone()) else { return false };
+        let Some(data) = self.ctx.pkg.text(&data_part) else { return false };
+        let Ok(data) = Document::parse(&data) else { return false };
+        let drawn = data
+            .root_element()
+            .find("dataModelExt")
+            .and_then(|e| e.att("relId"))
+            .and_then(|id| rels.get(id))
+            .map(|r| r.0.clone())
+            .unwrap_or_else(|| data_part.replace("/data", "/drawing"));
+        let space = Space { dx: f.x, dy: f.y, ..Space::ID };
+        let before = self.page.items.len();
+        if let Some(xml) = self.ctx.pkg.text(&drawn) {
+            if let Ok(doc) = Document::parse(&xml) {
+                if let Some(t) = doc.root_element().child("spTree") {
+                    let own = self.ctx.pkg.rels(&drawn);
+                    self.tree(t, &own, space, &[], false, None);
+                }
+            }
+        }
+        if self.page.items.len() > before {
+            return true;
+        }
+        // No drawn copy (other programs leave it out): the texts in boxes.
+        let texts: Vec<String> = data
+            .root_element()
+            .descendants()
+            .filter(|p| p.is_element() && p.tag_name().name() == "pt" && matches!(p.att("type"), None | Some("node")))
+            .map(|p| p.descendants().filter(|t| t.is_element() && t.tag_name().name() == "t").filter_map(|t| t.text()).collect::<String>())
+            .filter(|t| !t.trim().is_empty())
+            .take(40)
+            .collect();
+        if texts.is_empty() {
+            return false;
+        }
+        let wide = f.w > f.h;
+        let cols = if wide { (texts.len() as f32).sqrt().ceil().max(1.0) as usize } else { 1 };
+        let rows = texts.len().div_ceil(cols);
+        let (cw, ch) = (f.w / cols as f32, f.h / rows as f32);
+        let accent = self.ctx.theme.colour("accent1").unwrap_or(0x4472C4);
+        for (i, t) in texts.iter().enumerate() {
+            let b = Frame { x: f.x + (i % cols) as f32 * cw + 4.0, y: f.y + (i / cols) as f32 * ch + 4.0, w: cw - 8.0, h: ch - 8.0, rot: 0.0, flip_h: false, flip_v: false };
+            if let Some(path) = preset("roundRect", &b, None) {
+                self.page.items.push(Item::Shape { path: Arc::new(path), fill: Some(Fill::Solid(accent, 1.0)), border: None, shadow: false });
+            }
+            let st = CharStyle { size: (b.h * 0.3).clamp(7.0, 16.0), color: 0xFFFFFF, ..Default::default() };
+            let (lines, h) = Layouter::new(self.fs).text(&[(t.clone(), st)], (b.w - 8.0).max(10.0), Align::Center, LineHeight::Multiple(1.0), true);
+            let mut y = b.y + (b.h - h) / 2.0;
+            for (lh, items) in lines {
+                for mut it in items {
+                    it.shift(b.x + 4.0, y);
+                    self.page.items.push(it);
+                }
+                y += lh;
+            }
+        }
+        true
     }
 
     fn table(&mut self, t: Node, rels: &Rels, f: Frame) {
@@ -771,6 +877,11 @@ impl SlideBuilder<'_, '_, '_> {
                         Some("b") => 2,
                         _ => 0,
                     },
+                    turn: match tp.and_then(|p| p.att("vert")) {
+                        Some("vert270") => 270.0,
+                        Some("vert" | "eaVert") => 90.0,
+                        _ => 0.0,
+                    },
                 });
             }
             rows.push(Row { cells, min_height: emu(r.num("h").unwrap_or(0.0)) });
@@ -787,6 +898,34 @@ impl SlideBuilder<'_, '_, '_> {
             y += fr.h;
         }
     }
+}
+
+/// A drawing of a Word file, made with the same code as slides.
+fn in_word(pkg: &Package, theme: &Theme, w: f32, h: f32, draw: impl FnOnce(&mut SlideBuilder) -> bool) -> Option<Drawing> {
+    let ctx = Ctx { pkg, theme: theme.clone() };
+    let levels: Levels = std::array::from_fn(|_| Level { size: Some(11.0), ..Default::default() });
+    let mut fs = super::scene::fonts();
+    let mut b = SlideBuilder { ctx: &ctx, fs: &mut fs, page: Page { width: w, height: h, background: Fill::Solid(0xFFFFFF, 1.0), items: vec![] }, number: 1, other: levels.clone(), title: levels.clone(), body: levels };
+    let done = draw(&mut b);
+    (done && !b.page.items.is_empty()).then(|| Drawing { items: b.page.items, w, up: h, down: 0.0 })
+}
+
+/// SmartArt in a Word file.
+pub fn diagram(pkg: &Package, theme: &Theme, rels: &Rels, ids: Node, w: f32, h: f32) -> Option<Drawing> {
+    in_word(pkg, theme, w, h, |b| b.smart_art(ids, rels, Frame { x: 0.0, y: 0.0, w, h, rot: 0.0, flip_h: false, flip_v: false }))
+}
+
+/// Shapes drawn in Word that stand in the text. Those with text inside are
+/// handled by the caller.
+pub fn word_shapes(pkg: &Package, theme: &Theme, rels: &Rels, d: Node, w: f32, h: f32) -> Option<Drawing> {
+    let data = d.child("inline")?.find("graphicData")?;
+    if data.find("txbxContent").is_some() {
+        return None;
+    }
+    in_word(pkg, theme, w, h, |b| {
+        b.tree(data, rels, Space::ID, &[], false, None);
+        true
+    })
 }
 
 pub fn read(path: &Path, fs: &mut FontSystem) -> Result<(Vec<Page>, bool), String> {

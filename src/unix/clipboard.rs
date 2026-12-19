@@ -51,6 +51,12 @@ pub fn get_text() -> Option<String> {
     with(|c| c.get_text()).ok()
 }
 
+/// A copied picture (a screenshot, or "Copy image" in a browser).
+pub fn get_image() -> Option<crate::preview::RgbaImage> {
+    let i = arboard::Clipboard::new().ok()?.get_image().ok()?;
+    Some(crate::preview::RgbaImage { width: i.width as u32, height: i.height as u32, pixels: i.bytes.into_owned() })
+}
+
 pub fn has_files() -> bool {
     get_files().is_some()
 }

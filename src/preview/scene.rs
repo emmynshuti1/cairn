@@ -42,29 +42,38 @@ pub fn font_families() -> (Vec<String>, Vec<String>) {
     (all, mono)
 }
 
-/// One positioned glyph; kept small because long documents have millions.
-#[derive(Clone, Copy)]
-pub struct Glyph {
+/// What neighbouring glyphs have in common.
+#[derive(Clone, Copy, PartialEq)]
+pub struct GlyphStyle {
     pub font: fontdb::ID,
-    pub id: u16,
     pub size: f32,
     pub weight: u16,
     pub flags: CacheKeyFlags,
-    /// Offset of the glyph's origin from the line's start and baseline.
-    pub dx: f32,
+    /// Raised or lowered from the baseline.
     pub dy: f32,
+    pub color: Rgb,
+}
+
+/// One positioned glyph; kept small because long documents have millions.
+#[derive(Clone, Copy)]
+pub struct Glyph {
+    pub id: u16,
+    /// Which of the line's styles it has.
+    pub style: u16,
+    /// Offset of the glyph's origin from the line's start.
+    pub dx: f32,
     /// Box used for search highlights.
     pub x: f32,
     pub w: f32,
     /// Byte position in the line's text.
     pub start: u32,
-    pub color: Rgb,
 }
 
 /// A laid-out line of text.
 #[derive(Clone)]
 pub struct Line {
     pub text: String,
+    pub styles: Vec<GlyphStyle>,
     pub glyphs: Vec<Glyph>,
     pub x: f32,
     pub top: f32,
@@ -95,6 +104,8 @@ pub enum Item {
     Shape { path: Arc<Path>, fill: Option<Fill>, border: Option<Border>, shadow: bool },
     Line { x0: f32, y0: f32, x1: f32, y1: f32, color: Rgb, width: f32, dash: u8 },
     Image { x: f32, y: f32, w: f32, h: f32, img: Arc<Picture>, rotate: f32 },
+    /// Things turned clockwise (in degrees) around a point.
+    Turned { items: Vec<Item>, angle: f32, cx: f32, cy: f32 },
 }
 
 /// A decoded picture, with the part of it that is shown (fractions).
@@ -125,6 +136,46 @@ impl Item {
                 if let Some(p) = (**path).clone().transform(Transform::from_translate(dx, dy)) {
                     *path = Arc::new(p);
                 }
+            }
+            Item::Turned { items, cx, cy, .. } => {
+                items.iter_mut().for_each(|i| i.shift(dx, dy));
+                *cx += dx;
+                *cy += dy;
+            }
+        }
+    }
+
+    /// Enlarges or shrinks everything, seen from 0, 0.
+    pub fn scale(&mut self, k: f32) {
+        match self {
+            Item::Text(l) => {
+                for v in [&mut l.x, &mut l.top, &mut l.height, &mut l.baseline] {
+                    *v *= k;
+                }
+                l.styles.iter_mut().for_each(|s| {
+                    s.size *= k;
+                    s.dy *= k;
+                });
+                l.glyphs.iter_mut().for_each(|g| {
+                    g.dx *= k;
+                    g.x *= k;
+                    g.w *= k;
+                });
+            }
+            Item::Rect { x, y, w, h, .. } | Item::Image { x, y, w, h, .. } => [x, y, w, h].into_iter().for_each(|v| *v *= k),
+            Item::Line { x0, y0, x1, y1, width, .. } => [x0, y0, x1, y1, width].into_iter().for_each(|v| *v *= k),
+            Item::Shape { path, border, .. } => {
+                if let Some(p) = (**path).clone().transform(Transform::from_scale(k, k)) {
+                    *path = Arc::new(p);
+                }
+                if let Some(b) = border {
+                    b.width *= k;
+                }
+            }
+            Item::Turned { items, cx, cy, .. } => {
+                items.iter_mut().for_each(|i| i.scale(k));
+                *cx *= k;
+                *cy *= k;
             }
         }
     }
@@ -211,8 +262,19 @@ pub fn render(page: &Page, width: u32) -> Option<RgbaImage> {
     }
     let mut fs = fonts();
     let mut cache = SwashCache::new();
-    for item in &page.items {
+    draw_items(&mut pix, &page.items, ts, scale, false, &mut fs, &mut cache);
+    drop(fs);
+    let (w, h) = (pix.width(), pix.height());
+    // Pages are opaque, so premultiplied and straight colours are the same.
+    Some(RgbaImage { width: w, height: h, pixels: pix.take() })
+}
+
+/// `turned`: `ts` rotates, so text is drawn from its outlines.
+fn draw_items(pix: &mut Pixmap, items: &[Item], ts: Transform, scale: f32, turned: bool, fs: &mut FontSystem, cache: &mut SwashCache) {
+    let mut paint = Paint { anti_alias: true, ..Default::default() };
+    for item in items {
         match item {
+            Item::Turned { items, angle, cx, cy } => draw_items(pix, items, ts.pre_concat(Transform::from_rotate_at(*angle, *cx, *cy)), scale, true, fs, cache),
             Item::Rect { x, y, w, h, color } => {
                 if let Some(r) = Rect::from_xywh(*x, *y, w.max(0.01), h.max(0.01)) {
                     paint.shader = Shader::SolidColor(rgb(*color, 1.0));
@@ -255,7 +317,7 @@ pub fn render(page: &Page, width: u32) -> Option<RgbaImage> {
                 if img.crop.iter().all(|c| c.abs() < 0.001) {
                     // Large reductions look jagged with bicubic alone.
                     let target = (w * scale).max(1.0) as u32;
-                    if *rotate == 0.0 && img.pix.width() > target * 2 {
+                    if *rotate == 0.0 && !turned && img.pix.width() > target * 2 {
                         if let Some(small) = shrink(&img.pix, target, ((h * scale).max(1.0)) as u32) {
                             pix.draw_pixmap((x * scale).round() as i32, (y * scale).round() as i32, small.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
                             continue;
@@ -267,18 +329,40 @@ pub fn render(page: &Page, width: u32) -> Option<RgbaImage> {
                     pix.fill_rect(rect, &paint, t2, None);
                 }
             }
+            Item::Text(line) if turned => {
+                for g in &line.glyphs {
+                    let Some(st) = line.styles.get(g.style as usize) else { continue };
+                    // Outlines at a large size, scaled down by the transform.
+                    let size = (st.size * scale).clamp(16.0, 200.0);
+                    let (key, ..) = CacheKey::new(st.font, g.id, size, (0.0, 0.0), fontdb::Weight(st.weight), st.flags);
+                    let Some(outline) = cache.get_outline_commands(fs, key) else { continue };
+                    let mut pb = PathBuilder::new();
+                    for c in outline {
+                        use cosmic_text::Command;
+                        match c {
+                            Command::MoveTo(p) => pb.move_to(p.x, -p.y),
+                            Command::LineTo(p) => pb.line_to(p.x, -p.y),
+                            Command::QuadTo(a, p) => pb.quad_to(a.x, -a.y, p.x, -p.y),
+                            Command::CurveTo(a, b, p) => pb.cubic_to(a.x, -a.y, b.x, -b.y, p.x, -p.y),
+                            Command::Close => pb.close(),
+                        }
+                    }
+                    if let Some(p) = pb.finish() {
+                        let k = st.size / size;
+                        paint.shader = Shader::SolidColor(rgb(st.color, 1.0));
+                        pix.fill_path(&p, &paint, FillRule::Winding, ts.pre_translate(line.x + g.dx, line.baseline + st.dy).pre_scale(k, k), None);
+                    }
+                }
+            }
             Item::Text(line) => {
                 for g in &line.glyphs {
-                    let (key, gx, gy) = CacheKey::new(g.font, g.id, g.size * scale, ((line.x + g.dx) * scale, (line.baseline + g.dy) * scale), fontdb::Weight(g.weight), g.flags);
-                    draw_glyph(&mut pix, &mut fs, &mut cache, key, gx, gy, g.color);
+                    let Some(st) = line.styles.get(g.style as usize) else { continue };
+                    let (key, gx, gy) = CacheKey::new(st.font, g.id, st.size * scale, ((line.x + g.dx) * scale, (line.baseline + st.dy) * scale), fontdb::Weight(st.weight), st.flags);
+                    draw_glyph(pix, fs, cache, key, gx, gy, st.color);
                 }
             }
         }
     }
-    drop(fs);
-    let (w, h) = (pix.width(), pix.height());
-    // Pages are opaque, so premultiplied and straight colours are the same.
-    Some(RgbaImage { width: w, height: h, pixels: pix.take() })
 }
 
 fn shrink(src: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
@@ -328,12 +412,22 @@ fn draw_glyph(pix: &mut Pixmap, fs: &mut FontSystem, cache: &mut SwashCache, key
 /// each line's text with a function giving the box of a byte range.
 pub fn find_in_lines(page: &Page, number: u32, query: &str, out: &mut Vec<Hit>, limit: usize) {
     let q = query.to_lowercase();
-    if q.is_empty() {
-        return;
+    if !q.is_empty() {
+        find_in(&page.items, page, number, &q, Transform::identity(), out, limit);
     }
-    for item in &page.items {
-        let Item::Text(l) = item else { continue };
-        for (start, end) in matches(&l.text, &q) {
+}
+
+fn find_in(items: &[Item], page: &Page, number: u32, q: &str, ts: Transform, out: &mut Vec<Hit>, limit: usize) {
+    for item in items {
+        let l = match item {
+            Item::Text(l) => l,
+            Item::Turned { items, angle, cx, cy } => {
+                find_in(items, page, number, q, ts.pre_concat(Transform::from_rotate_at(*angle, *cx, *cy)), out, limit);
+                continue;
+            }
+            _ => continue,
+        };
+        for (start, end) in matches(&l.text, q) {
             if out.len() >= limit {
                 return;
             }
@@ -344,9 +438,8 @@ pub fn find_in_lines(page: &Page, number: u32, query: &str, out: &mut Vec<Hit>, 
                     x1 = x1.max(g.x + g.w);
                 }
             }
-            if x1 > x0 {
-                out.push(Hit { page: number, x: (l.x + x0) / page.width, y: l.top / page.height, w: (x1 - x0) / page.width, h: l.height / page.height });
-            }
+            let Some(r) = Rect::from_ltrb(l.x + x0.min(x1), l.top, l.x + x1, l.top + l.height).filter(|_| x1 > x0).and_then(|r| r.transform(ts)) else { continue };
+            out.push(Hit { page: number, x: r.left() / page.width, y: r.top() / page.height, w: r.width() / page.width, h: r.height() / page.height });
         }
     }
 }
@@ -396,6 +489,25 @@ mod tests {
             assert_eq!(at(w / 4, 5), [255, 255, 255, 255]);
             assert_eq!(at(w * 3 / 4, 5), [0x11, 0x22, 0x33, 255]);
         }
+    }
+
+    #[test]
+    fn turned_text_is_drawn_turned_and_found() {
+        use crate::preview::flow::{Align, CharStyle, Layouter, LineHeight};
+        let mut fs = fonts();
+        let st = CharStyle { size: 20.0, ..Default::default() };
+        let (lines, _) = Layouter::new(&mut fs).text(&[("SIDEWAYS".into(), st)], 500.0, Align::Left, LineHeight::Multiple(1.0), false);
+        drop(fs);
+        let mut items = lines.into_iter().next().unwrap().1;
+        items.iter_mut().for_each(|i| i.shift(50.0, 88.0));
+        let page = Page { width: 200.0, height: 200.0, background: Fill::Solid(0xFFFFFF, 1.0), items: vec![Item::Turned { items, angle: 90.0, cx: 100.0, cy: 100.0 }] };
+        let img = render(&page, 200).unwrap();
+        let ink: Vec<(u32, u32)> = (0..200 * 200).filter(|i| img.pixels[i * 4] < 128).map(|i| (i as u32 % 200, i as u32 / 200)).collect();
+        let (w, h) = (ink.iter().map(|p| p.0).max().unwrap() - ink.iter().map(|p| p.0).min().unwrap(), ink.iter().map(|p| p.1).max().unwrap() - ink.iter().map(|p| p.1).min().unwrap());
+        assert!(h > 60 && w < 30, "{w} x {h}");
+        let mut hits = vec![];
+        find_in_lines(&page, 0, "ways", &mut hits, 5);
+        assert!(hits.len() == 1 && hits[0].h > hits[0].w, "{hits:?}");
     }
 
     #[test]

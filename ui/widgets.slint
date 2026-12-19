@@ -277,6 +277,9 @@ export component Field inherits Rectangle {
     in property <bool> has-icon: false;
     in property <bool> clearable: true;
     in property <length> font-size: Theme.font-body;
+    in property <bool> password: false;
+    // Room for buttons that lie over the right end.
+    in property <length> room-right: 0px;
     out property <bool> has-focus: input.has-focus;
     callback edited(text: string);
     callback accepted(text: string);
@@ -297,7 +300,7 @@ export component Field inherits Rectangle {
 
     HorizontalLayout {
         padding-left: has-icon ? 8px : 10px;
-        padding-right: 4px;
+        padding-right: 4px + root.room-right;
         spacing: 6px;
         if root.has-icon: Glyph {
             source: root.icon;
@@ -317,6 +320,7 @@ export component Field inherits Rectangle {
                     font-size: root.font-size;
                     vertical-alignment: center;
                     single-line: true;
+                    input-type: root.password ? InputType.password : InputType.text;
                     selection-background-color: Theme.selection-strong;
                     selection-foreground-color: Theme.text;
                     edited => { root.edited(self.text); }
@@ -325,6 +329,7 @@ export component Field inherits Rectangle {
                 Text {
                     visible: input.text == "";
                     text: root.placeholder;
+                    overflow: elide;
                     color: Theme.text-faint;
                     font-size: root.font-size;
                     vertical-alignment: center;

@@ -1,0 +1,844 @@
+// Windows over the main window that came with version 0.4: properties, the
+// open/save dialog, new file, compress, passwords, tidy up, comparing
+// folders, Quick Look, column drop-downs and a few small ones.
+
+import { CheckBox, ComboBox, ListView, ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { TipArea } from "tooltip.slint";
+import { Glyph, IconButton, TextButton, Field, Segmented, HLine, SectionTitle, Spinner, ProgressBar, Chip } from "widgets.slint";
+import { Overlays, ColumnMenu, PropsData, PickerData, NewFileData, TidyData, CompareData, PaneData, HomeData, Bridge, MetaRow, AttrRow, FocusRequest } from "state.slint";
+import { Scrim, DialogFrame } from "dialogs.slint";
+import { FileList } from "filelist.slint";
+import { AddressBar, FilterBox } from "pane.slint";
+import { PreviewPane } from "preview.slint";
+
+// Label and value, the value selectable by clicking "Copy" where offered.
+component InfoRow inherits HorizontalLayout {
+    in property <MetaRow> info;
+    in property <length> key-width: 130px;
+    in property <bool> copy;
+    spacing: 12px;
+    Text { text: root.info.key; color: Theme.text-muted; width: root.key-width; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+    Text { text: root.info.value; color: Theme.text; wrap: char-wrap; horizontal-stretch: 1; font-size: Theme.font-small + 0.5px; }
+    if root.copy: IconButton { icon: Icons.copy; size: 22px; glyph-size: 12px; tooltip: "Copy"; clicked => { PropsData.action("copy:" + root.info.value); } }
+}
+
+// A check box with a third state for items that differ.
+component AttrBox inherits Rectangle {
+    in property <AttrRow> attr;
+    callback changed-to(state: int);
+    height: 40px;
+    border-radius: 6px * Theme.corner-scale;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: checkbox;
+    accessible-label: attr.title;
+    accessible-checked: attr.state == 1;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.changed-to(root.attr.state == 1 ? 0 : 1); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        spacing: 10px;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px * Theme.corner-scale;
+            border-width: root.attr.state == 0 ? 1px : 0px;
+            border-color: Theme.border-strong;
+            background: root.attr.state == 0 ? Theme.surface-alt : Theme.accent;
+            if root.attr.state == 1: Glyph { source: Icons.check; width: 12px; height: 12px; tint: Theme.on-accent; }
+            if root.attr.state == 2: Rectangle { width: 9px; height: 2px; background: Theme.on-accent; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text { text: root.attr.title + (root.attr.state != root.attr.was ? "  *" : ""); color: Theme.text; font-size: Theme.font-small + 1px; overflow: elide; }
+            Text { text: root.attr.state == 2 ? "Differs between the chosen items" : root.attr.hint; color: Theme.text-faint; font-size: Theme.font-small - 0.5px; overflow: elide; }
+        }
+    }
+}
+
+component Label inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-small;
+    vertical-alignment: center;
+}
+
+// The seven tag colours as buttons.
+component TagPicker inherits HorizontalLayout {
+    spacing: 8px;
+    alignment: start;
+    for t in HomeData.tags: Rectangle {
+        property <bool> on: PropsData.bit-set(PropsData.tags, t.index);
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        border-width: on ? 2px : 0px;
+        border-color: Theme.text;
+        accessible-role: checkbox;
+        accessible-label: "Tag " + t.name;
+        accessible-checked: on;
+        Rectangle { width: 16px; height: 16px; border-radius: 8px; background: Theme.tag-color(t.index + 1); opacity: parent.on || tt.has-hover ? 1 : 0.45; }
+        tt := TipArea { tip: t.name; mouse-cursor: pointer; clicked => { PropsData.tags = PropsData.bit-toggle(PropsData.tags, t.index); } }
+    }
+}
+
+export component PropertiesWindow inherits Rectangle {
+    Scrim { dismissed => { PropsData.close(); } }
+    DialogFrame {
+        width: min(parent.width - 40px, 620px);
+        height: min(parent.height - 40px, 640px);
+        title: PropsData.title;
+        has-icon: true;
+        icon: PropsData.many ? Icons.copy : Icons.for-category(PropsData.category);
+        icon-tint: Theme.category-color(PropsData.category);
+        close => { PropsData.close(); }
+        Segmented {
+            options: PropsData.many ? ["General", "Edit"] : PropsData.is-file ? ["General", "Edit", "Details", "Security", "Checksums", "In use"] : ["General", "Edit", "Details", "Security", "In use"];
+            selected <=> PropsData.tab;
+        }
+        property <int> page: PropsData.tab >= 4 && !PropsData.is-file ? PropsData.tab + 1 : PropsData.tab;
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            // ---- General
+            if parent.page == 0: ScrollView {
+                content-width: self.visible-width;
+                content-height: general.preferred-height;
+                general := VerticalLayout {
+                    width: parent.visible-width;
+                    padding-right: 10px;
+                    spacing: 9px;
+                    alignment: start;
+                    if PropsData.can-rename: HorizontalLayout {
+                        spacing: 12px;
+                        Label { text: "Name"; width: 130px; }
+                        Field {
+                            text <=> PropsData.name;
+                            clearable: false;
+                            horizontal-stretch: 1;
+                            accepted => { PropsData.apply(); }
+                            escape => { PropsData.close(); }
+                        }
+                    }
+                    for r in PropsData.general: InfoRow { info: r; }
+                    HLine { }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Label { text: "Tags"; width: 130px; }
+                        TagPicker { }
+                    }
+                    if PropsData.blocked: Rectangle {
+                        background: Theme.warning.with-alpha(0.12);
+                        border-radius: 6px * Theme.corner-scale;
+                        height: blocked-box.preferred-height;
+                        blocked-box := HorizontalLayout {
+                            padding: 10px;
+                            spacing: 10px;
+                            Glyph { source: Icons.shield; width: 18px; height: 18px; tint: Theme.warning; y: (parent.height - self.height) / 2; }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "This file came from the internet, so some programs open it with restrictions."; color: Theme.text; wrap: word-wrap; font-size: Theme.font-small + 0.5px; }
+                                if PropsData.origin != "": Text { text: PropsData.origin; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; }
+                            }
+                            TextButton { text: "Unblock"; y: (parent.height - self.height) / 2; clicked => { PropsData.action("unblock"); } }
+                        }
+                    }
+                }
+            }
+            // ---- Edit: dates, attributes, permissions
+            if parent.page == 1: ScrollView {
+                content-width: self.visible-width;
+                content-height: edit.preferred-height;
+                edit := VerticalLayout {
+                    width: parent.visible-width;
+                    padding-right: 10px;
+                    spacing: 9px;
+                    alignment: start;
+                    SectionTitle { text: "DATES"; }
+                    if PropsData.many: Label { text: "Fill in a date to set it for all chosen items."; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Label { text: "Modified"; width: 130px; }
+                        Field { text <=> PropsData.modified; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
+                        TextButton { text: "Now"; clicked => { PropsData.action("now"); } }
+                    }
+                    if PropsData.can-set-created: HorizontalLayout {
+                        spacing: 12px;
+                        Label { text: "Created"; width: 130px; }
+                        Field { text <=> PropsData.created; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Label { text: "Accessed"; width: 130px; }
+                        Field { text <=> PropsData.accessed; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
+                    }
+                    Rectangle { height: 4px; }
+                    SectionTitle { text: "ATTRIBUTES"; }
+                    for a[i] in PropsData.attributes: AttrBox { attr: a; changed-to(s) => { PropsData.set-attribute(i, s); } }
+                    if PropsData.has-mode: VerticalLayout {
+                        spacing: 6px;
+                        SectionTitle { text: "PERMISSIONS   " + PropsData.mode-text(PropsData.mode); }
+                        for who[w] in ["Owner", "Group", "Everyone else"]: HorizontalLayout {
+                            spacing: 16px;
+                            height: 28px;
+                            Label { text: who; width: 130px; }
+                            for right[r] in ["Read", "Write", "Execute"]: CheckBox {
+                                property <int> bit: (2 - w) * 3 + (2 - r);
+                                text: right;
+                                checked: PropsData.bit-set(PropsData.mode, self.bit);
+                                toggled => { PropsData.mode = PropsData.bit-toggle(PropsData.mode, self.bit); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                    if PropsData.is-dir: CheckBox {
+                        text: "Also change everything inside the folder";
+                        checked <=> PropsData.apply-inside;
+                    }
+                }
+            }
+            // ---- Details
+            if parent.page == 2: VerticalLayout {
+                if PropsData.details.length == 0: HorizontalLayout { alignment: center; Spinner { size: 20px; y: 20px; } }
+                if PropsData.details.length > 0: ScrollView {
+                    content-width: self.visible-width;
+                    content-height: det.preferred-height;
+                    det := VerticalLayout {
+                        width: parent.visible-width;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        alignment: start;
+                        for r in PropsData.details: InfoRow { info: r; key-width: 160px; copy: true; }
+                    }
+                }
+            }
+            // ---- Security
+            if parent.page == 3: VerticalLayout {
+                spacing: 8px;
+                Text { text: "Who may do what with this item. Windows Properties can change it."; visible: !PropsData.has-mode; height: PropsData.has-mode ? 0px : self.preferred-height; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
+                ScrollView {
+                    content-width: self.visible-width;
+                    content-height: sec.preferred-height;
+                    sec := VerticalLayout {
+                        width: parent.visible-width;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        alignment: start;
+                        for r in PropsData.security: InfoRow { info: r; key-width: 250px; }
+                    }
+                }
+            }
+            // ---- Checksums
+            if parent.page == 4: VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+                Text { text: "Checksums are fingerprints of the content. Compare them with the ones on a download page to be sure that a file arrived unchanged."; color: Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+                if PropsData.checksums.length == 0 && PropsData.checksum-progress < 0: HorizontalLayout { alignment: start; TextButton { text: "Calculate"; primary: true; clicked => { PropsData.action("checksums"); } } }
+                if PropsData.checksum-progress >= 0: ProgressBar { value: PropsData.checksum-progress; }
+                for r in PropsData.checksums: InfoRow { info: r; key-width: 80px; copy: true; }
+                if PropsData.checksums.length > 0: Field {
+                    placeholder: "Paste a checksum to compare";
+                    text <=> PropsData.expected;
+                    edited => { PropsData.action("compare"); }
+                    escape => { PropsData.close(); }
+                }
+                if PropsData.match-state > 0: HorizontalLayout {
+                    spacing: 8px;
+                    Glyph { source: PropsData.match-state == 1 ? Icons.check : Icons.warning; tint: PropsData.match-state == 1 ? Theme.success : Theme.danger; }
+                    Text { text: PropsData.match-state == 1 ? "It matches: the file is exactly the expected one." : "It doesn't match any of these. The file is different, or the checksum is of another kind."; color: PropsData.match-state == 1 ? Theme.success : Theme.danger; wrap: word-wrap; }
+                }
+            }
+            // ---- In use
+            if parent.page == 5: VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+                Text { text: "Programs that have this open can keep it from being renamed, moved or deleted."; color: Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+                HorizontalLayout { alignment: start; TextButton { text: PropsData.users-note == "" && PropsData.users.length == 0 ? "Find out" : "Look again"; primary: PropsData.users.length == 0; clicked => { PropsData.action("users"); } } }
+                if PropsData.users-note != "": Text { text: PropsData.users-note; color: Theme.text; }
+                for r in PropsData.users: InfoRow { info: r; key-width: 240px; }
+            }
+        }
+        if PropsData.error != "": Text { text: PropsData.error; color: Theme.danger; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            if !PropsData.many: TextButton { text: "System properties…"; clicked => { PropsData.action("native"); } }
+            if PropsData.is-file: TextButton { text: "Open with…"; clicked => { PropsData.action("open-with"); } }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { text: "Cancel"; clicked => { PropsData.close(); } }
+            TextButton { text: "Save"; primary: true; clicked => { PropsData.apply(); } }
+        }
+    }
+}
+
+component PlaceButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <string> path;
+    in property <color> tint: Theme.text-muted;
+    height: Theme.sidebar-row;
+    border-radius: 6px * Theme.corner-scale;
+    background: PaneData.picker.path == path ? Theme.selection : pt.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    pt := TipArea { tip: root.path; mouse-cursor: pointer; clicked => { Bridge.navigate(2, root.path); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 9px;
+        Glyph { source: root.icon; y: (parent.height - self.height) / 2; tint: root.tint; }
+        Text { text: root.label; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+    }
+}
+
+export component PickerWindow inherits Rectangle {
+    Scrim { background: PickerData.alone ? Theme.window : Theme.scrim; }
+    DialogFrame {
+        width: PickerData.alone ? parent.width : min(parent.width - 60px, 980px);
+        height: PickerData.alone ? parent.height : min(parent.height - 50px, 660px);
+        title: PickerData.title;
+        has-icon: true;
+        icon: PickerData.saving ? Icons.download : PickerData.folders-only ? Icons.folder : Icons.open;
+        close => { PickerData.action("cancel"); }
+        HorizontalLayout {
+            spacing: 4px;
+            z: 5;
+            IconButton { icon: Icons.back; tooltip: "Back (Alt+Left)"; enabled: PaneData.picker.can-back; clicked => { Bridge.go-back(2); } }
+            IconButton { icon: Icons.forward; tooltip: "Forward (Alt+Right)"; enabled: PaneData.picker.can-forward; clicked => { Bridge.go-forward(2); } }
+            IconButton { icon: Icons.up; tooltip: "Up one level (Alt+Up)"; enabled: PaneData.picker.can-up; clicked => { Bridge.go-up(2); } }
+            Rectangle { width: 2px; }
+            AddressBar { state: PaneData.picker; pane: 2; horizontal-stretch: 3; }
+            Rectangle { width: 4px; }
+            FilterBox { state: PaneData.picker; pane: 2; horizontal-stretch: 1; min-width: 120px; max-width: 240px; }
+            IconButton { icon: Icons.folder-plus; tooltip: "New folder"; clicked => { PickerData.action("new-folder"); } }
+            IconButton { icon: PaneData.picker.view == 0 ? Icons.details : PaneData.picker.view == 1 ? Icons.list : Icons.grid; tooltip: "Change the view"; clicked => { PickerData.action("view"); } }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Rectangle {
+                width: 180px;
+                background: Theme.surface-alt;
+                border-radius: Theme.radius;
+                clip: true;
+                ScrollView {
+                    content-width: self.visible-width;
+                    content-height: places.preferred-height;
+                    places := VerticalLayout {
+                        width: parent.visible-width;
+                        padding: 6px;
+                        spacing: 1px;
+                        alignment: start;
+                        for q in HomeData.quick-all: PlaceButton { label: q.label; path: q.path; icon: Icons.for-place(q.kind); tint: Theme.category-color(0); }
+                        Rectangle { height: 8px; }
+                        for d in HomeData.drives: PlaceButton { label: d.label; path: d.path; icon: Icons.for-place(d.kind); }
+                    }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                FileList {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    state: PaneData.picker;
+                    pane: 2;
+                    pane-active: true;
+                    search-mode: false;
+                }
+            }
+        }
+        if !PickerData.folders-only: HorizontalLayout {
+            spacing: 10px;
+            Label { text: PickerData.saving ? "Save as" : "File name"; width: 70px; }
+            Field {
+                text <=> PickerData.name;
+                clearable: false;
+                horizontal-stretch: 1;
+                placeholder: PickerData.multiple ? "One or more files, or *.png to filter" : "";
+                init => {
+                    if PickerData.saving {
+                        self.focus-input();
+                        self.set-selection(0, PickerData.name-select);
+                    }
+                }
+                edited => { PickerData.action("edited"); }
+                accepted => { PickerData.action("ok"); }
+                escape => { PickerData.action("cancel"); }
+            }
+            ComboBox {
+                width: 230px;
+                model: PickerData.types;
+                current-index <=> PickerData.type-index;
+                selected => { PickerData.action("type"); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: PickerData.error != "" ? PickerData.error : PickerData.folders-only ? "The selected folder is used, or the one that is open: " + PaneData.picker.path : PaneData.picker.status;
+                color: PickerData.error != "" ? Theme.danger : Theme.text-muted;
+                font-size: Theme.font-small + 0.5px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            TextButton { text: "Cancel"; clicked => { PickerData.action("cancel"); } }
+            TextButton { text: PickerData.ok; primary: true; clicked => { PickerData.action("ok"); } }
+        }
+    }
+}
+
+export component NewFileWindow inherits Rectangle {
+    Scrim { dismissed => { NewFileData.action("cancel"); } }
+    DialogFrame {
+        width: min(parent.width - 40px, 560px);
+        height: min(parent.height - 40px, 590px);
+        title: "New file";
+        has-icon: true;
+        icon: Icons.file-plus;
+        close => { NewFileData.action("cancel"); }
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 5px;
+            Label { text: "Name"; }
+            Field {
+                text <=> NewFileData.name;
+                clearable: false;
+                init => { self.focus-input(); }
+                edited => { NewFileData.action("changed"); }
+                accepted => { NewFileData.action("ok"); }
+                escape => { NewFileData.action("cancel"); }
+            }
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 5px;
+            HorizontalLayout {
+                Label { text: "Type"; horizontal-stretch: 1; }
+                find := Field { width: 190px; height: 26px; has-icon: true; icon: Icons.search; placeholder: "Find a type"; text <=> NewFileData.filter; font-size: Theme.font-small + 0.5px; escape => { NewFileData.action("cancel"); } }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.surface-alt;
+                border-radius: Theme.radius;
+                clip: true;
+                ListView {
+                    for t[i] in NewFileData.types: line := Rectangle {
+                        property <bool> hit: NewFileData.hit(NewFileData.filter, t.label + " " + t.ext + " " + t.group);
+                        property <bool> first: NewFileData.filter == "" && (i == 0 || NewFileData.types[i - 1].group != t.group);
+                        height: hit ? (first ? 56px : 30px) : 0px;
+                        visible: hit;
+                        if line.first: SectionTitle { x: 12px; y: 8px; text: t.group; }
+                        Rectangle {
+                            x: 4px;
+                            y: parent.height - 30px;
+                            width: parent.width - 8px;
+                            height: 30px;
+                            border-radius: 5px * Theme.corner-scale;
+                            background: NewFileData.selected == i ? Theme.selection : row.has-hover ? Theme.hover : transparent;
+                            accessible-role: list-item;
+                            accessible-label: t.label;
+                            accessible-item-selected: NewFileData.selected == i;
+                            row := TouchArea {
+                                clicked => { NewFileData.selected = i; NewFileData.action("changed"); }
+                                double-clicked => { NewFileData.selected = i; NewFileData.action("changed"); NewFileData.action("ok"); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                Glyph { source: Icons.for-category(t.category); tint: Theme.category-color(t.category); y: (parent.height - self.height) / 2; }
+                                Text { text: t.label; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                Text { text: "." + t.ext; color: Theme.text-faint; font-family: Theme.mono-family; font-size: Theme.font-small; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 18px;
+            alignment: start;
+            CheckBox { text: "Open it afterwards"; checked <=> NewFileData.open-after; }
+            CheckBox { text: "Use the name exactly as typed"; checked <=> NewFileData.any-ext; toggled => { NewFileData.action("changed"); } }
+        }
+        Text {
+            text: NewFileData.error != "" ? NewFileData.error : "Creates \"" + NewFileData.result + "\" in " + NewFileData.folder;
+            color: NewFileData.error != "" ? Theme.danger : Theme.text-muted;
+            font-size: Theme.font-small + 0.5px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { NewFileData.action("cancel"); } }
+            TextButton { text: "Create"; primary: true; enabled: NewFileData.error == ""; clicked => { NewFileData.action("ok"); } }
+        }
+    }
+}
+
+export component PackWindow inherits Rectangle {
+    Scrim { }
+    DialogFrame {
+        width: min(parent.width - 40px, 480px);
+        height: self.preferred-height;
+        title: "Compress " + Overlays.pack-what;
+        has-icon: true;
+        icon: Icons.archive;
+        close => { Overlays.pack-result(false); }
+        VerticalLayout {
+            spacing: 5px;
+            Label { text: "Name of the archive"; }
+            Field {
+                text <=> Overlays.pack-name;
+                clearable: false;
+                init => { self.focus-input(); }
+                edited => { Overlays.pack-changed(); }
+                accepted => { if Overlays.pack-error == "" { Overlays.pack-result(true); } }
+                escape => { Overlays.pack-result(false); }
+            }
+        }
+        VerticalLayout {
+            spacing: 5px;
+            Label { text: "Format"; }
+            ComboBox {
+                model: ["ZIP — opens everywhere", "7z — smallest files", "TAR.GZ — for Linux and macOS", "TAR.XZ — small, for Linux", "TAR.BZ2", "TAR — not compressed"];
+                current-index <=> Overlays.pack-format;
+                selected => { Overlays.pack-changed(); }
+            }
+        }
+        if Overlays.pack-can-lock: VerticalLayout {
+            spacing: 5px;
+            Label { text: "Password (optional, AES-256)"; }
+            Field {
+                text <=> Overlays.pack-password;
+                password: true;
+                placeholder: "Leave empty for no protection";
+                escape => { Overlays.pack-result(false); }
+            }
+            if Overlays.pack-password != "": Text { text: "Keep it somewhere safe: without the password nobody can open the files, Cairn included." + (Overlays.pack-format == 0 ? " In a ZIP the file names stay readable." : ""); color: Theme.warning; font-size: Theme.font-small; wrap: word-wrap; }
+        }
+        Text { text: Overlays.pack-error != "" ? Overlays.pack-error : "Creates \"" + Overlays.pack-target + "\" next to the originals"; color: Overlays.pack-error != "" ? Theme.danger : Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { Overlays.pack-result(false); } }
+            TextButton { text: "Compress"; primary: true; enabled: Overlays.pack-error == ""; clicked => { Overlays.pack-result(true); } }
+        }
+    }
+}
+
+export component PasswordWindow inherits Rectangle {
+    Scrim { }
+    DialogFrame {
+        width: min(parent.width - 40px, 420px);
+        height: self.preferred-height;
+        title: "Password needed";
+        has-icon: true;
+        icon: Icons.shield;
+        close => { Overlays.password-result(false, ""); }
+        Text { text: "\"" + Overlays.password-name + "\" is protected. Cairn keeps the password only until you close it."; color: Theme.text; wrap: word-wrap; }
+        pw := Field {
+            password: true;
+            placeholder: "Password";
+            init => { self.focus-input(); }
+            accepted(t) => { Overlays.password-result(true, t); }
+            escape => { Overlays.password-result(false, ""); }
+        }
+        if Overlays.password-error != "": Text { text: Overlays.password-error; color: Theme.danger; font-size: Theme.font-small + 0.5px; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { Overlays.password-result(false, ""); } }
+            TextButton { text: "Open"; primary: true; enabled: pw.text != ""; clicked => { Overlays.password-result(true, pw.text); } }
+        }
+    }
+}
+
+export component TidyWindow inherits Rectangle {
+    Scrim { dismissed => { TidyData.action("cancel"); } }
+    DialogFrame {
+        width: min(parent.width - 40px, 600px);
+        height: min(parent.height - 40px, 560px);
+        title: "Tidy up \"" + TidyData.folder + "\"";
+        has-icon: true;
+        icon: Icons.sort;
+        close => { TidyData.action("cancel"); }
+        HorizontalLayout {
+            spacing: 12px;
+            Label { text: "Make folders by"; }
+            ComboBox {
+                width: 190px;
+                model: TidyData.ways;
+                current-index <=> TidyData.way;
+                selected => { TidyData.action("changed"); }
+            }
+            CheckBox { text: "Leave files from the last 7 days"; checked <=> TidyData.keep-recent; toggled => { TidyData.action("changed"); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.surface-alt;
+            border-radius: Theme.radius;
+            clip: true;
+            ListView {
+                for r in TidyData.rows: HorizontalLayout {
+                    height: 48px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    Glyph { source: Icons.folder-fill; width: 20px; height: 20px; tint: Theme.category-color(0); y: (parent.height - self.height) / 2; }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: r.folder + (r.exists ? "" : "  (new)"); color: Theme.text; font-weight: 600; overflow: elide; }
+                        Text { text: r.sample; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; }
+                    }
+                    Text { text: r.count; color: Theme.text-muted; vertical-alignment: center; }
+                }
+            }
+        }
+        Text { text: TidyData.summary + (TidyData.count > 0 ? " You can undo this." : ""); color: Theme.text-muted; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { TidyData.action("cancel"); } }
+            TextButton { text: "Tidy up"; primary: true; enabled: TidyData.count > 0; clicked => { TidyData.action("ok"); } }
+        }
+    }
+}
+
+export component CompareWindow inherits Rectangle {
+    pure function word(d: int) -> string {
+        return d == 1 ? "only left" : d == 2 ? "only right" : d == 3 ? "left is newer" : d == 4 ? "right is newer" : d == 5 ? "different" : "same";
+    }
+    Scrim { dismissed => { CompareData.action("close"); } }
+    DialogFrame {
+        width: min(parent.width - 40px, 980px);
+        height: min(parent.height - 40px, 680px);
+        title: "Compare folders";
+        has-icon: true;
+        icon: Icons.split;
+        close => { CompareData.action("close"); }
+        HorizontalLayout {
+            spacing: 10px;
+            Text { text: CompareData.left; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+            Glyph { source: Icons.split; }
+            Text { text: CompareData.right; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Segmented {
+                options: ["Differences", "Only left", "Only right", "Changed", "Same"];
+                selected <=> CompareData.tab;
+                changed-to => { CompareData.action("tab"); }
+            }
+            CheckBox { text: "Compare contents, not only size and date"; checked <=> CompareData.deep; toggled => { CompareData.action("again"); } }
+            Rectangle { horizontal-stretch: 1; }
+            if CompareData.running: Spinner { size: 16px; y: (parent.height - self.height) / 2; }
+            IconButton { icon: Icons.refresh; tooltip: "Compare again"; clicked => { CompareData.action("again"); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.surface-alt;
+            border-radius: Theme.radius;
+            clip: true;
+            ListView {
+                for r in CompareData.rows: HorizontalLayout {
+                    height: 32px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    Glyph { source: r.is-dir ? Icons.folder-fill : Icons.file; tint: r.is-dir ? Theme.category-color(0) : Theme.text-muted; y: (parent.height - self.height) / 2; }
+                    Text { text: r.name; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: r.left; color: r.diff == 2 ? Theme.text-faint : r.diff == 4 ? Theme.text-muted : Theme.text; width: 190px; font-size: Theme.font-small; overflow: elide; vertical-alignment: center; }
+                    Text { text: root.word(r.diff); color: r.diff == 5 ? Theme.danger : r.diff == 0 ? Theme.text-faint : Theme.accent; width: 100px; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: r.right; color: r.diff == 1 ? Theme.text-faint : r.diff == 3 ? Theme.text-muted : Theme.text; width: 190px; font-size: Theme.font-small; overflow: elide; vertical-alignment: center; }
+                }
+            }
+        }
+        Text { text: CompareData.status; color: Theme.text-muted; overflow: elide; }
+        HorizontalLayout {
+            spacing: 8px;
+            property <bool> ready: !CompareData.running && !CompareData.identical;
+            TextButton { text: "Update the right  →"; primary: true; enabled: parent.ready; clicked => { CompareData.action("update-right"); } }
+            TextButton { text: "←  Update the left"; enabled: parent.ready; clicked => { CompareData.action("update-left"); } }
+            TextButton { text: "Both ways"; enabled: parent.ready; clicked => { CompareData.action("both"); } }
+            TextButton { text: "Make the right equal…"; enabled: parent.ready; clicked => { CompareData.action("mirror"); } }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { text: "Close"; clicked => { CompareData.action("close"); } }
+        }
+    }
+}
+
+export component QuickLook inherits Rectangle {
+    Scrim { background: #000000B0; dismissed => { Bridge.command("quick-look"); } }
+    Rectangle {
+        width: min(parent.width - 80px, 1200px);
+        height: parent.height - 70px;
+        background: Theme.surface;
+        border-radius: Theme.radius-large;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: Theme.shadow;
+        clip: true;
+        TouchArea { }
+        PreviewPane { width: parent.width; height: parent.height; }
+    }
+    Text { y: parent.height - 28px; text: "Arrow keys: next file   ·   Enter: open   ·   Space or Esc: close"; color: #FFFFFFB0; font-size: Theme.font-small; }
+}
+
+export component SmallWindows inherits Rectangle {
+    if Overlays.locks-visible: Rectangle {
+        Scrim { dismissed => { Overlays.escape(); } }
+        DialogFrame {
+            width: min(parent.width - 40px, 520px);
+            height: self.preferred-height;
+            title: Overlays.locks-title;
+            has-icon: true;
+            icon: Icons.info;
+            close => { Overlays.escape(); }
+            Text { text: Overlays.locks-note; color: Theme.text; wrap: word-wrap; }
+            for r in Overlays.locks: HorizontalLayout {
+                spacing: 10px;
+                height: 34px;
+                Glyph { source: Icons.app; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                Text { text: r.key; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+                Text { text: r.value; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            }
+            HorizontalLayout { alignment: end; TextButton { text: "Close"; primary: true; clicked => { Overlays.escape(); } } }
+        }
+    }
+    if Overlays.note-visible: Rectangle {
+        Scrim { }
+        DialogFrame {
+            width: min(parent.width - 40px, 520px);
+            height: 330px;
+            title: "Note for \"" + Overlays.note-folder + "\"";
+            has-icon: true;
+            icon: Icons.documents;
+            close => { Overlays.note-result(false, ""); }
+            Label { text: "Shown above the folder's files. Only Cairn sees it; nothing is written into the folder."; }
+            note := TextEdit { text: Overlays.note-text; vertical-stretch: 1; wrap: word-wrap; init => { self.focus(); } }
+            HorizontalLayout {
+                spacing: 8px;
+                if Overlays.note-text != "": TextButton { text: "Delete note"; clicked => { Overlays.note-result(true, ""); } }
+                Rectangle { horizontal-stretch: 1; }
+                TextButton { text: "Cancel"; clicked => { Overlays.note-result(false, ""); } }
+                TextButton { text: "Save"; primary: true; clicked => { Overlays.note-result(true, note.text); } }
+            }
+        }
+    }
+    if Overlays.tagnames-visible: Rectangle {
+        Scrim { dismissed => { Overlays.escape(); } }
+        DialogFrame {
+            width: min(parent.width - 40px, 380px);
+            height: self.preferred-height;
+            title: "Names of the tags";
+            has-icon: true;
+            icon: Icons.palette;
+            close => { Overlays.escape(); }
+            Label { text: "Find tagged items by typing  tag:name  in any filter box."; }
+            for n[i] in Overlays.tag-names: HorizontalLayout {
+                spacing: 10px;
+                Rectangle { width: 14px; height: 14px; y: (parent.height - self.height) / 2; border-radius: 7px; background: Theme.tag-color(i + 1); }
+                Field { text: n; clearable: false; horizontal-stretch: 1; edited(t) => { Overlays.tag-renamed(i, t); } accepted => { Overlays.escape(); } escape => { Overlays.escape(); } }
+            }
+            HorizontalLayout { alignment: end; TextButton { text: "Done"; primary: true; clicked => { Overlays.escape(); } } }
+        }
+    }
+}
+
+component ColumnLine inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> on;
+    callback clicked();
+    height: 30px;
+    border-radius: 5px * Theme.corner-scale;
+    background: t.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    t := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 8px;
+        spacing: 9px;
+        Glyph { source: root.icon; width: 13px; height: 13px; tint: root.on ? Theme.accent : Theme.text-muted; y: (parent.height - self.height) / 2; }
+        Text { text: root.text; color: root.on ? Theme.accent : Theme.text; font-weight: root.on ? 600 : 400; vertical-alignment: center; overflow: elide; }
+    }
+}
+
+// Drop-down of a column header.
+export component ColumnPopup inherits Rectangle {
+    TouchArea {
+        clicked => { ColumnMenu.action("close", ""); }
+        pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { ColumnMenu.action("close", ""); } }
+    }
+    Rectangle {
+        x: clamp(ColumnMenu.x, 6px, root.width - self.width - 6px);
+        y: min(ColumnMenu.y + 2px, root.height - self.height - 6px);
+        width: 270px;
+        height: min(470px, 190px + min(ColumnMenu.choices.length, 9) * 28px + (ColumnMenu.any ? 34px : 0px));
+        background: Theme.raised;
+        border-radius: 8px * Theme.corner-scale;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.shadow;
+        TouchArea { }
+        VerticalLayout {
+            padding: 6px;
+            spacing: 1px;
+            ColumnLine { text: "Sort: " + ColumnMenu.up; icon: Icons.up; on: ColumnMenu.sorted == 1; clicked => { ColumnMenu.action("up", ""); } }
+            ColumnLine { text: "Sort: " + ColumnMenu.down; icon: Icons.down; on: ColumnMenu.sorted == 2; clicked => { ColumnMenu.action("down", ""); } }
+            ColumnLine { text: "Then sort by this"; icon: Icons.sort; clicked => { ColumnMenu.action("then", ""); } }
+            ColumnLine { text: ColumnMenu.grouped ? "Stop grouping" : "Group by " + ColumnMenu.title.to-lowercase(); icon: Icons.list; on: ColumnMenu.grouped; clicked => { ColumnMenu.action("group", ""); } }
+            Rectangle { height: 7px; Rectangle { height: 1px; background: Theme.border; } }
+            HorizontalLayout {
+                height: 28px;
+                padding-left: 8px;
+                Label { text: "Show only"; horizontal-stretch: 1; }
+                Field { width: 160px; height: 26px; has-icon: true; icon: Icons.search; placeholder: "Find"; text <=> ColumnMenu.search; font-size: Theme.font-small + 0.5px; edited => { ColumnMenu.action("search", ""); } escape => { ColumnMenu.action("close", ""); } }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for c in ColumnMenu.choices: Rectangle {
+                    height: 28px;
+                    border-radius: 5px * Theme.corner-scale;
+                    background: ct.has-hover ? Theme.hover : transparent;
+                    accessible-role: checkbox;
+                    accessible-label: c.label;
+                    accessible-checked: c.on;
+                    ct := TouchArea { clicked => { ColumnMenu.action("pick", c.label); } }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 9px;
+                        Rectangle {
+                            width: 15px;
+                            height: 15px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 3px * Theme.corner-scale;
+                            border-width: c.on ? 0px : 1px;
+                            border-color: Theme.border-strong;
+                            background: c.on ? Theme.accent : transparent;
+                            if c.on: Glyph { source: Icons.check; width: 10px; height: 10px; tint: Theme.on-accent; }
+                        }
+                        Text { text: c.label; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; font-size: Theme.font-small + 1px; }
+                        Text { text: c.count; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
+                    }
+                }
+            }
+            if ColumnMenu.any: ColumnLine { text: "Show everything"; icon: Icons.clear; clicked => { ColumnMenu.action("clear", ""); } }
+        }
+    }
+}

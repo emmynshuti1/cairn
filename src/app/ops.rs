@@ -67,6 +67,7 @@ impl App {
     pub fn open_entry(&mut self, p: usize, e: &Entry) {
         match self.panes[p].tab().location() {
             Location::Archive(..) => return self.open_archive_entry(p, e),
+            _ if p > 1 && !e.is_dir => return self.picker_take(&e.path.clone()),
             Location::RecycleBin if e.is_dir => {
                 self.toast("Restore this folder to open it, or preview its contents in the preview pane.", 0, None);
                 return;
@@ -75,8 +76,8 @@ impl App {
         }
         if e.is_dir {
             self.navigate_to(p, Location::Folder(e.path.clone()));
-        } else if cairn::fs::entry::extension_of(&e.name) == "zip" && cairn::fs::zip::is_zip(&e.path) {
-            // ZIP files open as folders, like in Explorer.
+        } else if cairn::fs::archive::opens_as_folder(&e.path) {
+            // Archives open as folders, like ZIP files in Explorer.
             self.db.touch_recent(&e.path, false);
             self.navigate_to(p, Location::Archive(e.path.clone(), String::new()));
         } else {
@@ -108,10 +109,13 @@ impl App {
             }
             return true;
         }
+        let Some(chord) = commands::chord_from_key(text, ctrl, shift, alt) else { return false };
+        if let Some(done) = self.overlay_key(text, &chord, ctrl, shift, alt) {
+            return done;
+        }
         if self.any_modal() {
             return false;
         }
-        let Some(chord) = commands::chord_from_key(text, ctrl, shift, alt) else { return false };
         // F5 copies to the other pane only in split view; otherwise refresh.
         if chord == "F5" && !self.split {
             self.refresh(self.active);
@@ -132,25 +136,24 @@ impl App {
                 return true;
             }
         }
-        self.list_key(text, &chord, ctrl, shift, alt)
+        self.list_key(self.active, text, &chord, ctrl, shift, alt)
     }
 
     /// Navigation keys inside file lists.
-    fn list_key(&mut self, text: &str, chord: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
-        let p = self.active;
-        if !matches!(self.panes[p].tab().location(), Location::Folder(_) | Location::Search(_)) || alt {
+    pub fn list_key(&mut self, p: usize, text: &str, chord: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+        if !matches!(self.panes[p].tab().location(), Location::Folder(_) | Location::Search(_) | Location::Archive(..) | Location::RecycleBin) || alt {
             return false;
         }
         let model = self.panes[p].model.clone();
         let len = model.visible_count();
         let cur = model.focused_row();
-        let view = self.panes[p].tab().view;
-        let cols = if view == 2 { self.ui().global::<LayoutData>().get_grid_cols().max(1) as usize } else { 1 };
+        let view = self.panes[p].tab().look.view;
         let page = 15usize;
         let key = chord.rsplit('+').next().unwrap_or("");
         let target = match key {
-            "Down" => Some(cur.map(|c| (c + cols).min(len.saturating_sub(1))).unwrap_or(0)),
-            "Up" => Some(cur.map(|c| c.saturating_sub(cols)).unwrap_or(0)),
+            "Down" | "Up" if view == 2 => Some(cur.map(|c| model.grid_step(c, key == "Down")).unwrap_or(0)),
+            "Down" => Some(cur.map(|c| (c + 1).min(len.saturating_sub(1))).unwrap_or(0)),
+            "Up" => Some(cur.map(|c| c.saturating_sub(1)).unwrap_or(0)),
             "Right" if view == 2 => Some(cur.map(|c| (c + 1).min(len.saturating_sub(1))).unwrap_or(0)),
             "Left" if view == 2 => Some(cur.map(|c| c.saturating_sub(1)).unwrap_or(0)),
             "Home" => Some(0),
@@ -182,6 +185,10 @@ impl App {
             }
             "Backspace" => {
                 self.go_up(p);
+                true
+            }
+            "Space" if !ctrl && !shift && p < 2 && model.selection_count() > 0 && self.typing_ahead().is_empty() => {
+                self.quick_look();
                 true
             }
             "Space" if ctrl => {
@@ -242,11 +249,9 @@ impl App {
     pub fn run_command(&mut self, id: &str) {
         let p = self.active;
         self.hide_tip();
-        // Archives are read-only and Recycle Bin items are managed with their
-        // own actions: redirect or explain instead of failing.
+        // Archives and the Recycle Bin have their own ways to do these things.
         let loc = self.panes[p].tab().location().clone();
-        if matches!(loc, Location::Archive(..)) && matches!(id, "cut" | "rename" | "batch-rename" | "delete" | "delete-permanent" | "new-folder" | "new-file" | "new-file-txt" | "paste") {
-            self.toast("Archives are read-only here. Extract the items first (Extract selected…).", 2, None);
+        if matches!(loc, Location::Archive(..)) && self.archive_command(id) {
             return;
         }
         if matches!(loc, Location::RecycleBin) {
@@ -300,8 +305,8 @@ impl App {
             "delete" => self.delete_selection(false),
             "delete-permanent" => self.delete_selection(true),
             "new-folder" => self.new_item(true),
-            "new-file" => self.new_item(false),
-            "new-file-txt" => self.new_item_named("New text document.txt"),
+            "new-file" => self.open_new_file(None),
+            id if self.feature_command(id) => {}
             "select-all" => {
                 self.pane().model.select_all();
                 self.update_status(p);
@@ -450,8 +455,8 @@ impl App {
             return;
         };
         let Some((files, cut)) = clipboard::get_files() else {
-            self.toast("The clipboard has no files to paste.", 0, None);
-            return;
+            // Text and pictures become a new file.
+            return self.paste_as_file(dest);
         };
         if files.is_empty() {
             return;
@@ -556,6 +561,8 @@ impl App {
             }
             Some(ConfirmAction::RecyclePurge(items)) => self.recycle_purge_confirmed(items),
             Some(ConfirmAction::RecycleEmpty) => self.recycle_empty_confirmed(),
+            Some(ConfirmAction::ArchiveDelete(names)) => self.archive_delete(names),
+            Some(ConfirmAction::Sync) => self.sync_confirmed(),
             None => {}
         }
     }
@@ -567,21 +574,8 @@ impl App {
             self.error("Open a folder first.");
             return;
         };
-        let base = if folder { "New folder" } else { "New text document.txt" };
-        let name = display_name(&paths::unique_target(&dir, base, folder));
-        let sel = if folder { -1 } else { paths::split_name(&name, false).0.chars().count() as i32 };
-        if folder {
-            self.ask_input(InputPurpose::NewFolder(dir), "New folder", "Folder name", &name, "Create", sel);
-        } else {
-            self.ask_input(InputPurpose::NewFile(dir), "New file", "File name (the extension decides the type)", &name, "Create", sel);
-        }
-    }
-
-    fn new_item_named(&mut self, base: &str) {
-        let Some(dir) = self.pane().current_folder() else { return };
-        let name = display_name(&paths::unique_target(&dir, base, false));
-        let sel = paths::split_name(&name, false).0.chars().count() as i32;
-        self.ask_input(InputPurpose::NewFile(dir), "New file", "File name", &name, "Create", sel);
+        let name = display_name(&paths::unique_target(&dir, "New folder", folder));
+        self.ask_input(InputPurpose::NewFolder(dir), "New folder", "Folder name", &name, "Create", -1);
     }
 
     pub fn input_changed(&mut self, text: &str) {
@@ -600,7 +594,9 @@ impl App {
                     String::new()
                 }
             }
-            None => String::new(),
+            Some(InputPurpose::SaveSearch(_)) if text.trim().is_empty() => "Enter a name.".into(),
+            Some(InputPurpose::ArchiveFolder | InputPurpose::ArchiveRename(_)) => paths::validate_name(text.trim()).err().unwrap_or_default(),
+            _ => String::new(),
         };
         self.ui().global::<Dialogs>().set_input_error(err.into());
     }
@@ -640,11 +636,18 @@ impl App {
                 self.refresh_home();
                 self.toast(format!("Saved workspace \"{name}\""), 1, None);
             }
+            Some(InputPurpose::SaveSearch(data)) => {
+                self.db.save_search(&name, &data);
+                self.refresh_home();
+                self.toast(format!("Saved search \"{name}\" — it's in the sidebar"), 1, None);
+            }
+            Some(InputPurpose::ArchiveFolder) => self.archive_new_folder(&name),
+            Some(InputPurpose::ArchiveRename(old)) => self.archive_rename(&old, &name),
             None => {}
         }
     }
 
-    fn select_after_refresh(&mut self, dir: &Path, path: PathBuf) {
+    pub fn select_after_refresh(&mut self, dir: &Path, path: PathBuf) {
         for p in self.pane_index_for_folder(dir) {
             self.panes[p].pending_select = vec![path.clone()];
             self.list_current(p, true);
@@ -845,6 +848,7 @@ impl App {
             Some(j) => j.progress = progress,
             None => self.job_views.insert(0, JobView { progress, report: None }),
         }
+        self.explain_locks(&r);
         // Refresh folders that may have changed (watchers do this too, but
         // being explicit keeps the view right on network drives).
         let mut folders: Vec<PathBuf> = r.spec.sources.iter().filter_map(|s| s.parent().map(Path::to_path_buf)).collect();
@@ -938,6 +942,9 @@ impl App {
     }
 
     pub fn cancel_job(&mut self, id: u64) {
+        if self.cancel_side_job(id) {
+            return;
+        }
         // A job waiting on a conflict prompt is cancelled through its reply.
         if let Some(pos) = self.conflicts.iter().position(|c| c.job == id) {
             let c = self.conflicts.remove(pos).unwrap();
@@ -1023,6 +1030,7 @@ impl App {
 
     pub fn record(&mut self, kind: OpKind, summary: String, effects: Vec<Effect>) -> u64 {
         let time = SystemTime::now();
+        self.follow_moves(&effects);
         let id = self.db.add_history(time, kind, &summary, &effects);
         self.history.insert(0, OpRecord { id, time, kind, summary, effects, undone: false });
         self.history.truncate(200);
@@ -1088,7 +1096,9 @@ impl App {
         std::thread::spawn(move || {
             cairn::platform::thumbs::com_init(true);
             let problems = history::run_direct(&plan);
+            let back: Vec<Effect> = rec.effects.iter().filter_map(|e| if let Effect::Moved { from, to } = e { Some(Effect::Moved { from: to.clone(), to: from.clone() }) } else { None }).collect();
             post(move |app| {
+                app.follow_moves(&back);
                 if let Some(spec) = job {
                     app.submit_job(spec);
                 }
@@ -1107,6 +1117,7 @@ impl App {
         self.ui().global::<Dialogs>().set_toast_visible(false);
         match self.toast_action.take() {
             Some(ToastAction::Undo(id)) => self.undo(id),
+            Some(ToastAction::Retry(id)) => self.retry_job(id),
             Some(ToastAction::OpenOperations) => {
                 let ui = self.ui();
                 let o = ui.global::<OpsData>();
@@ -1163,6 +1174,14 @@ impl App {
         }
     }
 
+    /// Files dropped on an open archive are added to it.
+    fn dropping_into_archive(&self, p: usize, data: &slint::DataTransfer) -> Option<(Vec<PathBuf>, String)> {
+        let (path, inner) = self.panes[p].tab().archive_dir()?;
+        let own = data.user_data().and_then(|u| u.downcast::<DragToken>().ok()).is_some_and(|t| t.pane == p);
+        let files = self.drag_sources(data);
+        (!own && !files.is_empty() && cairn::fs::archive::detect(path)?.editable()).then(|| (files, inner.to_string()))
+    }
+
     fn drop_target_for_row(&self, p: usize, row: i32) -> Option<PathBuf> {
         if row < 0 {
             return self.panes[p].current_folder();
@@ -1172,6 +1191,10 @@ impl App {
     }
 
     pub fn drop_action_for_row(&mut self, p: usize, row: i32, data: &slint::DataTransfer) -> DragAction {
+        if let Some((files, _)) = self.dropping_into_archive(p, data) {
+            self.set_drag_label(format!("Add {} to the archive", if files.len() == 1 { "1 item".into() } else { format!("{} items", files.len()) }));
+            return DragAction::Copy;
+        }
         let Some(target) = self.drop_target_for_row(p, row) else { return DragAction::None };
         let sources = self.drag_sources(data);
         self.decide_drop(&target, &sources)
@@ -1183,6 +1206,12 @@ impl App {
     }
 
     pub fn dropped_on_row(&mut self, p: usize, row: i32, data: &slint::DataTransfer) -> DragAction {
+        if let Some((files, inner)) = self.dropping_into_archive(p, data) {
+            self.set_drag_label(String::new());
+            self.activate_pane(p);
+            self.archive_add(files, &inner);
+            return DragAction::Copy;
+        }
         let Some(target) = self.drop_target_for_row(p, row) else { return DragAction::None };
         self.dropped_on_path(&target, data)
     }
@@ -1206,6 +1235,9 @@ impl App {
 
     /// Files dropped onto the window from another program (winit event).
     pub fn external_drop(&mut self, files: Vec<PathBuf>) {
+        if let Some(inner) = self.pane().tab().archive_dir().map(|(_, i)| i.to_string()) {
+            return self.archive_add(files, &inner);
+        }
         let Some(dest) = self.pane().current_folder() else {
             self.error("Open a folder to drop files into.");
             return;
@@ -1220,136 +1252,6 @@ impl App {
         let title = describe(&spec);
         self.submit_job(spec);
         self.toast(title, 0, None);
-    }
-
-    // ---- properties -----------------------------------------------------------------
-
-    pub fn show_properties(&mut self) {
-        let path = self.selected_paths().into_iter().next().or_else(|| self.pane().current_folder());
-        if let Some(p) = path {
-            self.open_properties(&p);
-        }
-    }
-
-    pub fn open_properties(&mut self, path: &Path) {
-        let Ok(e) = Entry::from_path(path) else {
-            self.error("This item no longer exists.");
-            return;
-        };
-        let mut general = vec![
-            MetaRow { key: "Type".into(), value: e.kind_label().into() },
-            MetaRow { key: "Location".into(), value: path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default().into() },
-        ];
-        if e.is_dir {
-            general.push(MetaRow { key: "Size".into(), value: "Calculating…".into() });
-        } else {
-            general.push(MetaRow { key: "Size".into(), value: format!("{} ({} bytes)", format_size(e.size), format_count(e.size)).into() });
-        }
-        general.push(MetaRow { key: "Created".into(), value: format_datetime(e.created).into() });
-        general.push(MetaRow { key: "Modified".into(), value: format_datetime(e.modified).into() });
-        if let Ok(md) = std::fs::metadata(path) {
-            general.push(MetaRow { key: "Accessed".into(), value: format_datetime(md.accessed().ok()).into() });
-        }
-        let mut attrs = Vec::new();
-        if e.is_readonly() {
-            attrs.push("Read-only");
-        }
-        if e.is_hidden() {
-            attrs.push("Hidden");
-        }
-        if e.is_system() {
-            attrs.push("System");
-        }
-        if e.attrs & 0x20 != 0 {
-            attrs.push("Archive");
-        }
-        if e.attrs & 0x800 != 0 {
-            attrs.push("Compressed");
-        }
-        if e.attrs & 0x4000 != 0 {
-            attrs.push("Encrypted");
-        }
-        if e.attrs & 0x400 != 0 {
-            attrs.push("Link (reparse point)");
-        }
-        general.push(MetaRow { key: "Attributes".into(), value: if attrs.is_empty() { "Normal".to_string() } else { attrs.join(", ") }.into() });
-        let security: Vec<MetaRow> = match cairn::platform::security::read(path) {
-            Ok(s) => {
-                let mut rows = vec![MetaRow { key: format!("Owner: {}", s.owner).into(), value: "".into() }];
-                rows.extend(s.entries.into_iter().map(|a| MetaRow {
-                    key: a.account.into(),
-                    value: format!("{} {}{}", if a.allow { "Allow" } else { "Deny" }, a.rights, if a.inherited { " · inherited" } else { "" }).into(),
-                }));
-                rows
-            }
-            Err(msg) => vec![MetaRow { key: msg.into(), value: "".into() }],
-        };
-        let ui = self.ui();
-        let d = ui.global::<Dialogs>();
-        d.set_props_name(e.name.as_str().into());
-        d.set_props_category(e.category.as_i32());
-        d.set_props_general(vec_model(general));
-        d.set_props_security(vec_model(security));
-        d.set_props_readonly(e.is_readonly());
-        d.set_props_hidden(e.is_hidden());
-        d.set_props_can_edit_attrs(true);
-        d.set_props_tab(0);
-        d.set_props_visible(true);
-        self.props_path = Some(path.to_path_buf());
-        if e.is_dir {
-            let p = path.to_path_buf();
-            std::thread::spawn(move || {
-                let (bytes, items) = cairn::fs::jobs::measure(&p, &std::sync::atomic::AtomicBool::new(false));
-                post(move |app| {
-                    if app.props_path.as_ref() == Some(&p) {
-                        let ui = app.ui();
-                        let d = ui.global::<Dialogs>();
-                        let rows: Vec<MetaRow> = super::model_vec(&d.get_props_general())
-                            .into_iter()
-                            .map(|mut r| {
-                                if r.key == "Size" {
-                                    r.value = format!("{} · {} items", format_size(bytes), format_count(items.saturating_sub(1))).into();
-                                }
-                                r
-                            })
-                            .collect();
-                        d.set_props_general(vec_model(rows));
-                    }
-                });
-            });
-        }
-    }
-
-    pub fn props_apply(&mut self) {
-        let Some(path) = self.props_path.clone() else { return };
-        let ui = self.ui();
-        let d = ui.global::<Dialogs>();
-        let (ro, hidden) = (d.get_props_readonly(), d.get_props_hidden());
-        let r = set_attributes(&path, ro, hidden);
-        match r {
-            Ok(()) => {
-                self.toast("Attributes updated", 1, None);
-                if let Some(dir) = path.parent() {
-                    self.refresh_folders(&[dir.to_path_buf()]);
-                }
-                self.props_close();
-            }
-            Err(e) => self.error(format!("Couldn't change attributes: {e}")),
-        }
-    }
-
-    pub fn props_native(&mut self) {
-        if let Some(p) = self.props_path.clone() {
-            if let Err(e) = shell::properties(&p) {
-                self.error(e);
-            }
-        }
-    }
-
-    pub fn props_close(&mut self) {
-        self.ui().global::<Dialogs>().set_props_visible(false);
-        self.props_path = None;
-        self.request_list_focus();
     }
 
     // ---- misc ------------------------------------------------------------------------
@@ -1403,41 +1305,5 @@ impl App {
                 });
             }
         });
-    }
-}
-
-#[cfg(not(windows))]
-fn set_attributes(path: &Path, readonly: bool, _hidden: bool) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut p = std::fs::metadata(path).map_err(|e| e.to_string())?.permissions();
-    // "Read-only" here means: not even the owner may write.
-    let mode = p.mode();
-    p.set_mode(if readonly { mode & !0o222 } else { mode | 0o200 });
-    std::fs::set_permissions(path, p).map_err(|e| e.to_string())
-}
-
-#[cfg(windows)]
-fn set_attributes(path: &Path, readonly: bool, hidden: bool) -> Result<(), String> {
-    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES};
-    use windows::core::PCWSTR;
-    let w = paths::wide(path);
-    unsafe {
-        let cur = GetFileAttributesW(PCWSTR(w.as_ptr()));
-        if cur == u32::MAX {
-            return Err("item not found".into());
-        }
-        // Only these bits can be set with SetFileAttributesW.
-        const SETTABLE: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000;
-        let mut a = cur & SETTABLE & !(0x1 | 0x2);
-        if readonly {
-            a |= 0x1;
-        }
-        if hidden {
-            a |= 0x2;
-        }
-        if a == 0 {
-            a = 0x80; // FILE_ATTRIBUTE_NORMAL
-        }
-        SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(a)).map_err(|e| e.message().to_string())
     }
 }

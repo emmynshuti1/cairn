@@ -3,7 +3,7 @@
 import { ComboBox, CheckBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Glyph, Field, TextButton, Spinner, Segmented, Card, SectionTitle, HLine } from "widgets.slint";
+import { Glyph, Field, TextButton, IconButton, Spinner, Segmented, Card, SectionTitle, HLine } from "widgets.slint";
 import { PaneState, SearchState, Bridge, FocusRequest, PaneData } from "state.slint";
 import { FileList } from "filelist.slint";
 
@@ -59,6 +59,12 @@ export component SearchView inherits Rectangle {
                             if root.search.running { Bridge.search-stop(root.pane); }
                             else { FocusRequest.list-token += 1; }
                         }
+                    }
+                    IconButton {
+                        icon: Icons.star;
+                        size: 36px;
+                        tooltip: "Save this search in the sidebar";
+                        clicked => { Bridge.command("save-search"); }
                     }
                     if !root.search.running: TextButton {
                         text: "Search";
@@ -176,6 +182,7 @@ export component SearchView inherits Rectangle {
                         Text { text: "modified:<7d ext:rs        Rust files changed this week"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
                         Text { text: "*.log                      wildcards match whole names"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
                         Text { text: "type:image  type:folder    kinds: folder image video audio doc code archive"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
+                        Text { text: "tag:red  tag:any           items with a colour tag"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
                     }
                 }
             }

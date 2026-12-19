@@ -6,7 +6,55 @@ import { Theme } from "theme.slint";
 import { TipArea } from "tooltip.slint";
 import { Icons } from "icons.slint";
 import { Glyph, Field, Spinner, EmptyState } from "widgets.slint";
-import { FileRow, PaneState, Bridge, LayoutData, Prefs, FocusRequest, Dialogs, Lasso } from "state.slint";
+import { FileRow, PaneState, Bridge, LayoutData, Prefs, FocusRequest, Dialogs, Lasso, ColumnSpec, GridLine } from "state.slint";
+
+// Height of a group's title.
+global Groups { out property <length> head: 30px; }
+
+// The coloured dots of an item's tags.
+export component TagDots inherits HorizontalLayout {
+    in property <int> tags;
+    in property <length> size: 9px;
+    spacing: -3px;
+    alignment: center;
+    for i in 7: Rectangle {
+        property <bool> on: Math.mod(floor(root.tags / pow(2, i)), 2) == 1;
+        visible: on;
+        width: on ? root.size : 0px;
+        height: root.size;
+        y: (parent.height - self.height) / 2;
+        border-radius: root.size / 2;
+        border-width: 1px;
+        border-color: Theme.surface;
+        background: Theme.tag-color(i + 1);
+    }
+}
+
+// Git state of a file: only what needs attention.
+component GitBadge inherits Text {
+    in property <int> git;
+    text: git == 2 ? "M" : git == 3 ? "N" : git == 4 ? "S" : git == 5 ? "!" : git == 7 ? "•" : "";
+    color: git == 3 ? Theme.success : git == 5 ? Theme.danger : Theme.warning;
+    font-size: Theme.font-small;
+    font-weight: 700;
+    vertical-alignment: center;
+}
+
+// Title of a group in a list.
+component GroupTitle inherits Rectangle {
+    in property <string> title;
+    in property <int> count;
+    height: Groups.head;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 6px;
+        spacing: 8px;
+        Text { text: root.title; color: Theme.accent; font-weight: 600; font-size: Theme.font-small + 0.5px; vertical-alignment: center; overflow: elide; }
+        Text { text: "(" + root.count + ")"; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; Rectangle { height: 1px; background: Theme.border; } }
+    }
+}
 
 // The small arrow that marks a shortcut, as in File Explorer.
 component ShortcutBadge inherits Rectangle {
@@ -170,11 +218,13 @@ component DetailRow inherits Rectangle {
     in property <FileRow> item;
     in property <int> idx;
     in property <int> pane;
+    in property <[ColumnSpec]> columns;
     in property <bool> search-mode;
     in property <bool> pane-active;
     in property <bool> renaming;
     in property <string> rename-text;
     in property <int> rename-sel;
+    property <length> name-w: columns[0].width;
     height: Theme.row-height;
     accessible-role: list-item;
     accessible-label: item.name;
@@ -184,7 +234,7 @@ component DetailRow inherits Rectangle {
 
     // Follows the pointer while hovering and is frozen while the button is
     // down, so a drag that starts in the Name column stays a file drag.
-    property <bool> in-name: touch.pressed ? touch.press-in-name : touch.mouse-x < LayoutData.col-name + 12px;
+    property <bool> in-name: touch.pressed ? touch.press-in-name : touch.mouse-x < root.name-w + 12px;
     dd := DragDropRow {
         pane: root.pane;
         idx: root.idx;
@@ -206,7 +256,7 @@ component DetailRow inherits Rectangle {
             selected: root.item.selected;
             is-dir: root.item.is-dir;
             lasso-ok: !root.in-name && !root.renaming;
-            name-limit: LayoutData.col-name + 12px;
+            name-limit: root.name-w + 12px;
             tip: root.item.name + "\n" + root.item.kind-label + (root.item.size != "" ? " · " + root.item.size : "") + "\nModified " + root.item.modified + (root.item.folder != "" ? "\n" + root.item.folder : "");
         }
         HorizontalLayout {
@@ -215,7 +265,7 @@ component DetailRow inherits Rectangle {
             spacing: 0px;
             // Name column
             HorizontalLayout {
-                width: LayoutData.col-name - (root.idx < 0 ? 0px : 12px);
+                width: root.name-w;
                 spacing: 8px;
                 padding-right: 8px;
                 FileIcon {
@@ -234,6 +284,8 @@ component DetailRow inherits Rectangle {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
+                        if root.item.git > 1 && root.item.git != 6: GitBadge { git: root.item.git; }
+                        if root.item.tags > 0: TagDots { tags: root.item.tags; }
                         if root.item.cloud > 0: Image {
                             source: root.item.cloud == 1 ? Icons.cloud : Icons.cloud-check;
                             colorize: root.item.cloud == 1 ? #3B82C4 : #2E9E5B;
@@ -256,54 +308,20 @@ component DetailRow inherits Rectangle {
                     y: 2px;
                 }
             }
-            if root.search-mode: Text {
-                width: LayoutData.col-folder;
-                text: root.item.folder;
-                color: Theme.text-muted;
-                font-size: Theme.font-small + 0.5px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            if !root.search-mode: Text {
-                width: LayoutData.col-modified;
-                text: root.item.modified;
-                color: Theme.text-muted;
-                font-size: Theme.font-small + 0.5px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            if !root.search-mode: Text {
-                width: LayoutData.col-type;
-                text: root.item.kind-label;
-                color: Theme.text-muted;
-                font-size: Theme.font-small + 0.5px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            Text {
-                width: LayoutData.col-size;
-                text: root.item.size;
-                color: Theme.text-muted;
-                font-size: Theme.font-small + 0.5px;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-            }
-            Rectangle { width: 16px; }
-            if root.search-mode: Text {
-                width: LayoutData.col-modified;
-                text: root.item.modified;
-                color: Theme.text-muted;
-                font-size: Theme.font-small + 0.5px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            if !root.search-mode && LayoutData.show-created: Text {
-                width: LayoutData.col-created;
-                text: root.item.created;
-                color: Theme.text-muted;
-                font-size: Theme.font-small + 0.5px;
-                overflow: elide;
-                vertical-alignment: center;
+            for c[i] in root.columns: Rectangle {
+                width: i == 0 ? 0px : c.width;
+                if i > 0: HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: c.right ? 16px : 8px;
+                    Text {
+                        text: root.item.cells[i - 1];
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small + 0.5px;
+                        horizontal-alignment: c.right ? right : left;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
             }
             Rectangle { }
         }
@@ -311,48 +329,80 @@ component DetailRow inherits Rectangle {
 }
 
 component HeaderCell inherits Rectangle {
-    in property <string> title;
-    in property <int> column;
+    in property <ColumnSpec> spec;
     in property <int> pane;
-    in property <bool> sorted;
-    in property <bool> asc;
-    in property <bool> right-align;
-    in-out property <length> col-width;
-    in property <bool> resizable: true;
-    width: col-width;
+    in property <bool> movable;
+    property <bool> shift;
+    property <bool> moving: movable && touch.pressed && abs(touch.mouse-x - touch.pressed-x) > 8px;
+    property <bool> moved-far;
+    width: spec.width;
+    z: moving ? 10 : 0;
     accessible-role: button;
-    accessible-label: "Sort by " + title;
+    accessible-label: "Sort by " + spec.title;
     touch := TipArea {
-        tip: "Sort by " + root.title.to-lowercase() + " — click again to reverse; drag the edge to resize";
-        mouse-cursor: pointer;
-        clicked => { Bridge.sort-by(root.pane, root.column); }
+        tip: "Sort by " + root.spec.title.to-lowercase() + "\nClick again to reverse · Shift+click to add a second column\nDrag to move · right-click to choose columns";
+        mouse-cursor: root.moving ? grabbing : pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.shift = e.modifiers.shift; root.moved-far = false; }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                Bridge.header-menu(root.pane, root.spec.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.movable && abs(self.mouse-x - self.pressed-x) > 8px {
+                root.moved-far = true;
+                Bridge.column-moved(root.pane, root.spec.id, self.mouse-x - self.pressed-x);
+            }
+        }
+        clicked => { if !root.moved-far { Bridge.sort-by(root.pane, root.spec.id, root.shift); } }
     }
     Rectangle {
-        background: touch.has-hover ? Theme.hover : transparent;
+        x: root.moving ? touch.mouse-x - touch.pressed-x : 0px;
+        width: parent.width;
+        background: root.moving ? Theme.raised : touch.has-hover || open.has-hover ? Theme.hover : transparent;
+        border-width: root.moving ? 1px : 0px;
+        border-color: Theme.accent;
         border-radius: 4px * Theme.corner-scale;
-    }
-    HorizontalLayout {
-        padding-left: 4px;
-        padding-right: 8px;
-        spacing: 4px;
-        alignment: root.right-align ? end : start;
-        Text {
-            text: root.title;
-            color: root.sorted ? Theme.text : Theme.text-muted;
-            font-size: Theme.font-small;
-            font-weight: root.sorted ? 600 : 400;
-            vertical-alignment: center;
-            overflow: elide;
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 22px;
+            spacing: 4px;
+            alignment: root.spec.right ? end : start;
+            Text {
+                text: root.spec.title;
+                color: root.spec.sort > 0 ? Theme.text : Theme.text-muted;
+                font-size: Theme.font-small;
+                font-weight: root.spec.sort > 0 ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.spec.sort > 0: Glyph {
+                source: root.spec.sort == 1 ? Icons.up : Icons.down;
+                width: 11px;
+                height: 11px;
+                y: (parent.height - self.height) / 2;
+                tint: Theme.accent;
+            }
+            if root.spec.level > 0: Text { text: root.spec.level; color: Theme.accent; font-size: Theme.font-small - 2px; vertical-alignment: center; }
         }
-        if root.sorted: Glyph {
-            source: root.asc ? Icons.up : Icons.down;
-            width: 11px;
-            height: 11px;
-            y: (parent.height - self.height) / 2;
-            tint: Theme.accent;
-        }
     }
-    if root.resizable: Rectangle {
+    // Drop-down: shown while pointing at the header, or when it filters.
+    if touch.has-hover || open.has-hover || root.spec.filtered: Rectangle {
+        x: parent.width - 24px;
+        width: 18px;
+        height: 20px;
+        border-radius: 4px * Theme.corner-scale;
+        background: open.has-hover ? Theme.pressed : transparent;
+        Glyph { source: root.spec.filtered ? Icons.filter : Icons.chevron-down; width: 11px; height: 11px; tint: root.spec.filtered ? Theme.accent : Theme.text-muted; }
+    }
+    open := TipArea {
+        x: parent.width - 24px;
+        width: 18px;
+        tip: "Sort, group or filter by " + root.spec.title.to-lowercase();
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: "Choices for " + root.spec.title;
+        clicked => { Bridge.column-menu(root.pane, root.spec.id, root.absolute-position.x, root.absolute-position.y + root.height); }
+    }
+    Rectangle {
         x: parent.width - 4px;
         width: 8px;
         Rectangle {
@@ -364,12 +414,15 @@ component HeaderCell inherits Rectangle {
             mouse-cursor: col-resize;
             property <length> start-width;
             pointer-event(e) => {
-                if e.kind == PointerEventKind.down { start-width = root.col-width; }
-                if e.kind == PointerEventKind.up { Bridge.layout-changed(); }
+                if e.kind == PointerEventKind.down { self.start-width = root.spec.width; }
+                if e.kind == PointerEventKind.up { Bridge.column-width(root.pane, root.spec.id, root.spec.width, true); }
             }
             moved => {
-                root.col-width = clamp(start-width + self.mouse-x - self.pressed-x, 60px, 900px);
+                // The cell moves along with its width, so the pointer's place
+                // in it is compared with where the edge is now.
+                Bridge.column-width(root.pane, root.spec.id, root.spec.width + self.mouse-x - self.pressed-x, false);
             }
+            double-clicked => { Bridge.column-fit(root.pane, root.spec.id); }
         }
     }
 }
@@ -377,70 +430,22 @@ component HeaderCell inherits Rectangle {
 component DetailsHeader inherits Rectangle {
     in property <PaneState> state;
     in property <int> pane;
-    in property <bool> search-mode;
-    in property <bool> recycle-mode;
     height: 28px;
     background: Theme.surface;
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                Bridge.header-menu(root.pane, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        HeaderCell {
-            title: "Name";
-            column: 0;
+        for c[i] in root.state.columns: HeaderCell {
+            spec: c;
             pane: root.pane;
-            sorted: root.state.sort-col == 0;
-            asc: root.state.sort-asc;
-            col-width <=> LayoutData.col-name;
-        }
-        if root.search-mode: HeaderCell {
-            title: root.recycle-mode ? "Original location" : "Folder";
-            column: 5;
-            pane: root.pane;
-            sorted: root.state.sort-col == 5;
-            asc: root.state.sort-asc;
-            col-width <=> LayoutData.col-folder;
-        }
-        if !root.search-mode: HeaderCell {
-            title: "Date modified";
-            column: 1;
-            pane: root.pane;
-            sorted: root.state.sort-col == 1;
-            asc: root.state.sort-asc;
-            col-width <=> LayoutData.col-modified;
-        }
-        if !root.search-mode: HeaderCell {
-            title: "Type";
-            column: 2;
-            pane: root.pane;
-            sorted: root.state.sort-col == 2;
-            asc: root.state.sort-asc;
-            col-width <=> LayoutData.col-type;
-        }
-        HeaderCell {
-            title: "Size";
-            column: 3;
-            pane: root.pane;
-            right-align: true;
-            sorted: root.state.sort-col == 3;
-            asc: root.state.sort-asc;
-            col-width <=> LayoutData.col-size;
-        }
-        Rectangle { width: 16px; }
-        if root.search-mode: HeaderCell {
-            title: root.recycle-mode ? "Date deleted" : "Date modified";
-            column: 1;
-            pane: root.pane;
-            sorted: root.state.sort-col == 1;
-            asc: root.state.sort-asc;
-            col-width <=> LayoutData.col-modified;
-        }
-        if !root.search-mode && LayoutData.show-created: HeaderCell {
-            title: "Date created";
-            column: 4;
-            pane: root.pane;
-            sorted: root.state.sort-col == 4;
-            asc: root.state.sort-asc;
-            col-width <=> LayoutData.col-created;
+            movable: i > 0;
         }
         Rectangle { }
     }
@@ -509,6 +514,8 @@ component ListRow inherits Rectangle {
                 y: 1px;
                 horizontal-stretch: 1;
             }
+            if root.item.git > 1 && root.item.git != 6: GitBadge { git: root.item.git; }
+            if root.item.tags > 0: TagDots { tags: root.item.tags; }
             Text {
                 text: root.item.is-dir ? root.item.modified : root.item.size + "  ·  " + root.item.modified;
                 color: Theme.text-faint;
@@ -587,9 +594,10 @@ component GridTile inherits Rectangle {
                     y: parent.height - self.height;
                 }
             }
+            if root.item.tags > 0: HorizontalLayout { alignment: center; height: 9px; TagDots { tags: root.item.tags; } }
             if !root.renaming: Text {
                 text: root.item.name;
-                color: root.item.dimmed ? Theme.text-muted : Theme.text;
+                color: root.item.dimmed ? Theme.text-muted : root.item.git == 2 || root.item.git == 7 ? Theme.warning : root.item.git == 3 ? Theme.success : Theme.text;
                 font-size: Theme.font-small + 0.5px;
                 horizontal-alignment: center;
                 wrap: word-wrap;
@@ -686,25 +694,40 @@ component RowsView inherits Rectangle {
     in property <bool> pane-active;
     property <length> row-h: state.view == 0 ? Theme.row-height : (Theme.compact ? 22px : 26px);
     property <int> token: state.scroll-token;
-    property <length> header-h: state.view == 0 ? 28px : 0px;
     // Total width of the visible columns (details view scrolls sideways when wider).
-    property <length> columns-w: 24px + LayoutData.col-name + LayoutData.col-size + 16px
-        + (root.search-mode ? LayoutData.col-folder + LayoutData.col-modified
-            : LayoutData.col-modified + LayoutData.col-type + (LayoutData.show-created ? LayoutData.col-created : 0px));
+    pure function total-width() -> length {
+        return 24px + cols.preferred-width;
+    }
+    cols := HorizontalLayout {
+        visible: false;
+        width: self.preferred-width;
+        height: 0px;
+        for c in root.state.columns: Rectangle { width: c.width; }
+    }
+    property <length> columns-w: root.total-width();
+    property <length> rows-h: root.state.files.length * root.row-h + root.state.total-headers * Groups.head;
 
     function scroll-by(delta: length) {
         list.content-y = max(min(0px, list.content-y - delta), min(0px, list.visible-height - list.content-height));
     }
 
-    changed token => {
+    function show-focus() {
         if state.focus-row < 0 { return; }
-        let top = state.focus-row * row-h;
+        let top = state.focus-row * row-h + state.focus-headers * Groups.head;
         if top < -list.content-y {
             list.content-y = -top;
         } else if top + row-h > -list.content-y + list.visible-height {
             list.content-y = -(top + row-h - list.visible-height);
         }
     }
+    // Rows that were just added are laid out a moment later: once more then.
+    property <bool> again: root.state.scroll-token > 0 && root.state.focus-row > 0;
+    Timer {
+        interval: 60ms;
+        running: root.again;
+        triggered => { root.show-focus(); root.again = false; }
+    }
+    changed token => { root.show-focus(); root.again = true; }
 
     // ---- lasso ------------------------------------------------------------
     property <bool> mine: Lasso.active && Lasso.pane == root.pane;
@@ -714,11 +737,9 @@ component RowsView inherits Rectangle {
     // Band edges in content coordinates (stable while scrolling).
     property <length> c0: Lasso.y0 - root.list-top - root.start-vy;
     property <length> c1: Lasso.y1 - root.list-top - list.content-y;
-    property <int> first-row: max(0, floor(min(c0, c1) / row-h));
-    property <int> last-row: min(state.files.length - 1, floor(max(c0, c1) / row-h));
-    property <int> range-key: mine ? first-row * 1000003 + last-row : -1;
+    property <string> range-key: mine ? round(c0 / 4px) + ":" + round(c1 / 4px) : "";
     changed range-key => {
-        if self.mine { Bridge.lasso-rows(root.pane, self.first-row, self.last-row); }
+        if self.mine { Bridge.lasso-band(root.pane, min(root.c0, root.c1), max(root.c0, root.c1), root.row-h, Groups.head); }
     }
     Timer {
         interval: 30ms;
@@ -738,16 +759,18 @@ component RowsView inherits Rectangle {
                 width: max(parent.width, root.columns-w);
                 state: root.state;
                 pane: root.pane;
-                search-mode: root.search-mode;
-                recycle-mode: root.recycle-mode;
             }
         }
         Rectangle {
             list := ListView {
                 content-width: max(self.visible-width, root.state.view == 0 ? root.columns-w : 0px);
                 for row[i] in root.state.files: Rectangle {
-                    height: root.row-h;
+                    property <length> head: row.group != "" ? Groups.head : 0px;
+                    height: root.row-h + self.head;
+                    if row.group != "": GroupTitle { y: 0; title: row.group; count: row.group-count; width: min(parent.width, list.visible-width); }
                     if root.state.view == 0: DetailRow {
+                        y: parent.head;
+                        columns: root.state.columns;
                         item: row;
                         idx: i;
                         pane: root.pane;
@@ -758,6 +781,7 @@ component RowsView inherits Rectangle {
                         rename-sel: root.state.rename-sel;
                     }
                     if root.state.view != 0: ListRow {
+                        y: parent.head;
                         item: row;
                         idx: i;
                         pane: root.pane;
@@ -771,7 +795,7 @@ component RowsView inherits Rectangle {
             EmptyAreaTouch {
                 pane: root.pane;
                 height: list.visible-height;
-                top: max(0px, root.state.files.length * root.row-h + list.content-y);
+                top: max(0px, root.rows-h + list.content-y);
             }
             EdgeScroller {
                 y: 0;
@@ -806,23 +830,32 @@ component GridView inherits Rectangle {
     property <length> tile-w: max(Theme.compact ? 92px : 112px, LayoutData.grid-icon + (Theme.compact ? 30px : 46px));
     property <length> tile-h: LayoutData.grid-icon + (Theme.compact ? 70px : 80px);
     property <int> cols: max(1, floor((self.width - 12px) / tile-w));
-    changed cols => { LayoutData.grid-cols = self.cols; }
-    init => { LayoutData.grid-cols = self.cols; }
+    changed cols => { Bridge.grid-cols-changed(root.pane, self.cols); }
+    init => { Bridge.grid-cols-changed(root.pane, self.cols); }
+    property <length> lines-h: root.state.grid-lines.length * root.tile-h + root.state.total-headers * Groups.head;
     property <int> token: state.scroll-token;
 
     function scroll-by(delta: length) {
         list.content-y = max(min(0px, list.content-y - delta), min(0px, list.visible-height - list.content-height));
     }
 
-    changed token => {
+    function show-focus() {
         if state.focus-row < 0 { return; }
-        let top = floor(state.focus-row / cols) * tile-h;
+        let top = state.focus-line * tile-h + state.focus-line-headers * Groups.head;
         if top < -list.content-y {
             list.content-y = -top;
         } else if top + tile-h > -list.content-y + list.visible-height {
             list.content-y = -(top + tile-h - list.visible-height);
         }
     }
+    // Rows that were just added are laid out a moment later: once more then.
+    property <bool> again: root.state.scroll-token > 0 && root.state.focus-row > 0;
+    Timer {
+        interval: 60ms;
+        running: root.again;
+        triggered => { root.show-focus(); root.again = false; }
+    }
+    changed token => { root.show-focus(); root.again = true; }
 
     // ---- lasso ------------------------------------------------------------
     property <bool> mine: Lasso.active && Lasso.pane == root.pane;
@@ -832,13 +865,11 @@ component GridView inherits Rectangle {
     property <length> left: list.absolute-position.x + 6px;
     property <length> c0: Lasso.y0 - root.list-top - root.start-vy;
     property <length> c1: Lasso.y1 - root.list-top - list.content-y;
-    property <int> r0: max(0, floor(min(c0, c1) / tile-h));
-    property <int> r1: floor(max(c0, c1) / tile-h);
     property <int> k0: max(0, floor((min(Lasso.x0, Lasso.x1) - left) / tile-w));
     property <int> k1: min(cols - 1, floor((max(Lasso.x0, Lasso.x1) - left) / tile-w));
-    property <int> range-key: mine ? ((r0 * 1009 + r1) * 1013 + k0) * 1019 + k1 : -1;
+    property <string> range-key: mine ? round(c0 / 4px) + ":" + round(c1 / 4px) + ":" + k0 + ":" + k1 : "";
     changed range-key => {
-        if self.mine { Bridge.lasso-grid(root.pane, self.r0, self.r1, self.k0, self.k1, root.cols); }
+        if self.mine { Bridge.lasso-grid(root.pane, min(root.c0, root.c1), max(root.c0, root.c1), self.k0, self.k1, root.tile-h, Groups.head); }
     }
     Timer {
         interval: 30ms;
@@ -847,26 +878,31 @@ component GridView inherits Rectangle {
     }
 
     list := ListView {
-        for r in Math.ceil(root.state.files.length / root.cols): HorizontalLayout {
-            height: root.tile-h;
-            padding-left: 6px;
-            alignment: start;
-            for c in root.cols: GridTile {
-                width: root.tile-w;
-                visible: r * root.cols + c < root.state.files.length;
-                item: root.state.files[r * root.cols + c];
-                idx: r * root.cols + c;
-                pane: root.pane;
-                pane-active: root.pane-active;
-                renaming: root.state.renaming-row == r * root.cols + c;
-                rename-text: root.state.rename-text;
-                rename-sel: root.state.rename-sel;
+        for line in root.state.grid-lines: Rectangle {
+            property <length> head: line.group != "" ? Groups.head : 0px;
+            height: root.tile-h + self.head;
+            if line.group != "": GroupTitle { y: 0; title: line.group; count: line.group-count; }
+            HorizontalLayout {
+                y: parent.head;
+                height: root.tile-h;
+                padding-left: 6px;
+                alignment: start;
+                for c in line.count: GridTile {
+                    width: root.tile-w;
+                    item: root.state.files[line.start + c];
+                    idx: line.start + c;
+                    pane: root.pane;
+                    pane-active: root.pane-active;
+                    renaming: root.state.renaming-row == line.start + c;
+                    rename-text: root.state.rename-text;
+                    rename-sel: root.state.rename-sel;
+                }
             }
         }
     }
     EmptyAreaTouch {
         pane: root.pane;
-        top: max(0px, Math.ceil(root.state.files.length / root.cols) * root.tile-h + list.content-y);
+        top: max(0px, root.lines-h + list.content-y);
     }
     EdgeScroller {
         y: 0;

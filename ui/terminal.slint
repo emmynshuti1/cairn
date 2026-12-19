@@ -32,6 +32,12 @@ export global TermData {
     in-out property <int> sel-col1;
     public function clear-selection() { has-selection = false; }
     callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
+    // The program in the terminal takes the mouse (Shift keeps it for Cairn),
+    // and whether it fills the screen.
+    in property <bool> takes-mouse;
+    in property <bool> full-screen;
+    // button: 0 left, 1 middle, 2 right, 3 none, 64/65 wheel; held: 4 Shift, 8 Alt, 16 Ctrl
+    callback mouse(button: int, down: bool, moved: bool, col: int, row: int, held: int);
     callback resized(cols: int, rows: int);
     callback command(id: string);          // restart, close, cd-here, copy, paste, external
     callback tab-select(index: int);
@@ -303,9 +309,13 @@ export component TerminalPanel inherits Rectangle {
                     x: 0;
                     mouse-cursor: text;
                     property <int> at-row: max(0, floor((self.mouse-y - list.content-y) / root.line-h));
+                    property <int> at-cell: clamp(floor((self.mouse-x - 8px) / root.char-w), 0, root.cols - 1);
+                    property <int> held-button: 3;
+                    property <int> last-spot: -1;
+                    pure function held(m: KeyboardModifiers) -> int { return (m.alt ? 8 : 0) + (m.control ? 16 : 0); }
                     property <int> at-col: clamp(round((self.mouse-x - 8px) / root.char-w), 0, root.cols);
                     moved => {
-                        if self.pressed {
+                        if self.pressed && self.held-button == 3 {
                             TermData.sel-row1 = self.at-row;
                             TermData.sel-col1 = self.at-col;
                             TermData.has-selection = TermData.sel-row0 != TermData.sel-row1 || TermData.sel-col0 != TermData.sel-col1;
@@ -319,6 +329,22 @@ export component TerminalPanel inherits Rectangle {
                         TermData.has-selection = true;
                     }
                     pointer-event(e) => {
+                        if TermData.takes-mouse && (!e.modifiers.shift || self.held-button != 3) {
+                            if e.kind == PointerEventKind.down {
+                                focus.focus();
+                                TermData.has-selection = false;
+                                self.held-button = e.button == PointerEventButton.right ? 2 : e.button == PointerEventButton.middle ? 1 : 0;
+                                TermData.mouse(self.held-button, true, false, self.at-cell, self.at-row, self.held(e.modifiers));
+                            } else if e.kind == PointerEventKind.up && self.held-button != 3 {
+                                TermData.mouse(self.held-button, false, false, self.at-cell, self.at-row, self.held(e.modifiers));
+                                self.held-button = 3;
+                            } else if e.kind == PointerEventKind.move && self.at-row * 1000 + self.at-cell != self.last-spot {
+                                self.last-spot = self.at-row * 1000 + self.at-cell;
+                                TermData.mouse(self.held-button, true, true, self.at-cell, self.at-row, self.held(e.modifiers));
+                            }
+                            return;
+                        }
+                        self.held-button = 3;
                         if e.kind == PointerEventKind.down {
                             focus.focus();
                             if e.button == PointerEventButton.right {
@@ -335,6 +361,10 @@ export component TerminalPanel inherits Rectangle {
                         if e.modifiers.control && e.delta-y != 0 {
                             Prefs.terminal-font-size = clamp(Prefs.terminal-font-size + (e.delta-y > 0 ? 0.5 : -0.5), 8, 28);
                             Prefs.changed-setting("terminal-font-size");
+                            return accept;
+                        }
+                        if e.delta-y != 0 && !e.modifiers.shift && (TermData.takes-mouse || TermData.full-screen) {
+                            TermData.mouse(e.delta-y > 0 ? 64 : 65, true, false, self.at-cell, self.at-row, self.held(e.modifiers));
                             return accept;
                         }
                         // Wheel up stops following; reaching the end resumes it.

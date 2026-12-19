@@ -42,6 +42,7 @@ impl App {
                 return;
             }
         };
+        q.tag_names = self.tag_names.to_vec();
         q.apply_ui_filters(state.type_filter, state.size_filter, state.date_filter, now);
         q.include_hidden = state.include_hidden;
         let content_text = state.content.to_string();
@@ -84,6 +85,7 @@ impl App {
         let threads = self.settings.search_threads.clamp(1, 8) as usize;
         let use_index = state.scope_index == 1;
         let db_path = self.data_dir.join("index.db");
+        let tags = Arc::new(self.tags.clone());
         // Debounce typing: wait briefly; a newer search cancels this one.
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(180));
@@ -92,8 +94,12 @@ impl App {
             }
             if use_index {
                 let started = Instant::now();
-                let res = index::search(&db_path, &q, 50_000, &cancel);
+                let res = index::search(&db_path, &q, None, 50_000, &cancel);
                 let mut results = res.unwrap_or_default();
+                if !tags.is_empty() || !q.tags.is_empty() {
+                    results.iter_mut().for_each(|e| e.tags = tags.get(&cairn::db::tag_key(&e.path)).copied().unwrap_or(0));
+                    results.retain(|e| q.matches_tags(e.tags));
+                }
                 if let Some(cm) = &content {
                     results.retain_mut(|e| !e.is_dir && cm.find_in_file(&e.path, e.size).map(|s| e.snippet = s).is_some());
                 }
@@ -104,7 +110,7 @@ impl App {
                 });
                 return;
             }
-            let params = walker::SearchParams { roots: vec![root.clone()], query: q, content, threads, max_results: 50_000 };
+            let params = walker::SearchParams { roots: vec![root.clone()], query: q, content, threads, max_results: 50_000, tags, skip_top: false };
             walker::run(params, cancel.clone(), &move |ev| match ev {
                 walker::SearchEvent::Batch(b) => post(move |app| app.search_batch(p, gn, b)),
                 walker::SearchEvent::Progress { folders, files, .. } => post(move |app| app.search_progress(p, gn, folders, files)),
@@ -152,6 +158,7 @@ impl App {
         let empty = tab.search.results.is_empty();
         self.panes[p].message = if empty { "No results".into() } else { String::new() };
         self.sync_pane(p);
+        self.start_details(p);
     }
 
     pub fn search_stop(&mut self, p: usize) {
@@ -306,6 +313,7 @@ impl App {
                     format!("{} groups of identical files · {} reclaimable · {} files checked in {}", format_count(res.groups.len() as u64), format_size(wasted), format_count(res.files_scanned), format_duration(res.elapsed))
                 };
                 tab.dups.groups = res.groups;
+                tab.dups.resort();
                 tab.dups.running = false;
                 tab.dups.has_data = true;
                 tab.dups.cancel = None;
@@ -416,11 +424,11 @@ impl App {
                 if p == 0 { pd.set_left_search(s) } else { pd.set_right_search(s) }
             }
             Location::Storage(_) => {
-                let st = build_storage_state(&tab.storage);
+                let st = build_storage_state(&tab.storage, &tab.filter);
                 if p == 0 { pd.set_left_storage(st) } else { pd.set_right_storage(st) }
             }
             Location::Duplicates(_) => {
-                let d = build_dup_state(&tab.dups);
+                let d = build_dup_state(&tab.dups, &tab.filter);
                 if p == 0 { pd.set_left_dups(d) } else { pd.set_right_dups(d) }
             }
             _ => {}
@@ -581,8 +589,26 @@ impl App {
                 self.db.set(key, &self.settings.conflict_policy.to_string());
             }
             "default-view" => {
-                self.settings.default_view = p.get_default_view();
-                self.db.set(key, &self.settings.default_view.to_string());
+                self.settings.default_look.view = p.get_default_view();
+                self.db.set(key, &self.settings.default_look.view.to_string());
+            }
+            "git-status" => {
+                self.settings.git_status = p.get_git_status();
+                self.db.set_bool(key, self.settings.git_status);
+                for i in 0..2 {
+                    self.start_git(i);
+                    if !self.settings.git_status {
+                        self.panes[i].git_branch.clear();
+                        self.panes[i].model.update_entries(&[cairn::fs::columns::Col::Git], |e| std::mem::take(&mut e.git) != 0);
+                        self.sync_pane(i);
+                    }
+                }
+            }
+            "deep-filter" => self.set_deep(self.active, p.get_deep_filter()),
+            "index-live" => {
+                self.db.set_bool(key, p.get_index_live());
+                self.start_live_index();
+                self.refresh_index_rows();
             }
             "restore-session" => {
                 self.settings.restore_session = p.get_restore_session();
@@ -665,14 +691,15 @@ impl App {
         let roots = self.db.index_roots();
         let built = index::roots(&self.data_dir.join("index.db"));
         let status = if self.index_running {
-            "Rebuilding the index…".to_string()
+            "Building the index…".to_string()
         } else if roots.is_empty() {
             "Not used.".to_string()
         } else {
             let total: u64 = built.iter().map(|(_, _, n)| n).sum();
             let when = built.iter().filter_map(|(_, t, _)| *t).max();
+            let live = if self.index_watch.is_some() { "kept up to date while Cairn runs" } else { "updated when you rebuild it" };
             match when {
-                Some(t) => format!("{} items indexed · last rebuilt {}", format_count(total), cairn::util::format_relative(t, SystemTime::now())),
+                Some(t) => format!("{} items with sizes and dates · {live} · current as of {}", format_count(total), cairn::util::format_relative(t, SystemTime::now())),
                 None => "Not built yet — select Rebuild index.".to_string(),
             }
         };
@@ -680,18 +707,17 @@ impl App {
         let p = ui.global::<Prefs>();
         p.set_index_roots(vec_model(roots.iter().map(|r| SharedString::from(r.to_string_lossy().to_string())).collect()));
         p.set_index_status(status.into());
+        p.set_index_live(self.db.get_bool("index-live", true));
     }
 
     pub fn index_add(&mut self) {
-        // Adds the folder open in the other pane, or the active pane.
-        let candidate = (0..2).filter_map(|p| self.panes[p].current_folder()).next();
-        let Some(folder) = candidate else {
-            self.toast("Open the folder you want to index in a tab first (a split pane works well), then choose Add folder.", 2, None);
-            return;
-        };
-        self.db.add_index_root(&folder);
-        self.refresh_index_rows();
-        self.toast(format!("Added {} — select Rebuild index to build it.", folder.display()), 1, None);
+        use super::picker::{Ask, Want};
+        self.pick(Ask::new(Want::Folder, "Which folder should be in the index?", "Add to the index"), |a, v| {
+            for folder in v {
+                a.db.add_index_root(&folder);
+                a.build_index(vec![folder]);
+            }
+        });
     }
 
     pub fn index_remove(&mut self, i: usize) {
@@ -700,78 +726,72 @@ impl App {
             let db = self.data_dir.join("index.db");
             let _ = index::remove_root(&db, &root);
             self.refresh_index_rows();
+            self.start_live_index();
         }
     }
 
-    /// Indexes a whole NTFS drive in seconds from its master file table.
-    /// Windows asks for administrator approval; only the short-lived helper
-    /// runs elevated.
+    /// Indexes the whole drive of the open folder. No administrator rights
+    /// are needed; folders that can't be opened are left out.
     pub fn index_drive(&mut self) {
-        if self.index_running {
-            return;
+        let folder = self.pane().current_folder().or_else(|| shell::known_folder(shell::KnownFolder::Home)).unwrap_or_default();
+        let root = cairn::fs::paths::drive_root(&folder).unwrap_or_else(|| PathBuf::from("/"));
+        if !root.is_dir() {
+            return self.error("Open a folder on a local drive first.");
         }
-        let folder = self.pane().current_folder().or_else(|| shell::known_folder(shell::KnownFolder::Home)).unwrap_or_else(|| PathBuf::from("C:\\"));
-        let Some(letter) = cairn::fs::paths::drive_letter(&folder) else {
-            self.error("Open a folder on a local drive (like C:) first.");
-            return;
-        };
-        let Ok(exe) = std::env::current_exe() else { return };
-        self.index_running = true;
-        self.refresh_index_rows();
-        self.toast(format!("Indexing drive {letter}: — approve the Windows prompt to continue."), 0, None);
-        let data = self.data_dir.clone();
-        let root = PathBuf::from(format!("{letter}:\\"));
-        std::thread::spawn(move || {
-            let _ = std::fs::remove_file(data.join("mft-result.txt"));
-            let args = format!("--mft-index {letter}: --data-dir \"{}\"", data.display());
-            let r = shell::run_elevated_and_wait(&exe, &args);
-            let msg = std::fs::read_to_string(data.join("mft-result.txt")).unwrap_or_default();
-            post(move |app| {
-                app.index_running = false;
-                match (r, msg.split_once(' ')) {
-                    (Ok(0), Some(("ok", n))) => {
-                        app.db.add_index_root(&root);
-                        app.toast(format!("Drive {letter}: indexed: {} items. Search it from the search box.", format_count(n.trim().parse().unwrap_or(0))), 1, None);
-                    }
-                    (Err(e), _) if e == "cancelled" => app.toast("Drive indexing cancelled.", 0, None),
-                    (Err(e), _) => app.error(format!("Couldn't index drive {letter}: {e}")),
-                    (_, Some(("error", e))) => app.error(format!("Couldn't index drive {letter}: {e}")),
-                    (Ok(code), _) => app.error(format!("Drive indexing stopped (code {code}).")),
-                }
-                app.refresh_index_rows();
-            });
-        });
+        self.db.add_index_root(&root);
+        self.build_index(vec![root]);
     }
 
     pub fn index_rebuild(&mut self) {
-        if self.index_running {
-            return;
-        }
         let roots = self.db.index_roots();
-        if roots.is_empty() {
-            return;
+        self.build_index(roots);
+    }
+
+    fn build_index(&mut self, roots: Vec<PathBuf>) {
+        if self.index_running || roots.is_empty() {
+            return self.refresh_index_rows();
         }
+        self.index_watch = None;
         self.index_running = true;
         self.refresh_index_rows();
         let db = self.data_dir.join("index.db");
+        let job = self.begin_side_job(&format!("Indexing {}", if roots.len() == 1 { format!("\"{}\"", display_name(&roots[0])) } else { format!("{} places", roots.len()) }), 0);
         std::thread::spawn(move || {
-            let cancel = AtomicBool::new(false);
-            let mut total = 0u64;
-            let mut errors = Vec::new();
+            let (mut total, mut errors) = (0u64, Vec::new());
+            let (id, cancel) = (job.id, job.cancel.clone());
             for r in roots {
-                match index::rebuild(&db, &r, &cancel, &|_| {}) {
+                let before = total;
+                let shown = |n: u64| {
+                    let text = format!("{} items so far", format_count(before + n));
+                    post(move |app| {
+                        if let Some(j) = app.job_views.iter_mut().find(|j| j.progress.id == id && !j.progress.state.is_finished()) {
+                            j.progress.current = text;
+                            app.refresh_jobs_ui();
+                        }
+                    });
+                };
+                match index::rebuild(&db, &r, &cancel, &shown) {
                     Ok(n) => total += n,
                     Err(e) => errors.push(e),
                 }
             }
             post(move |app| {
+                use cairn::fs::jobs::JobState;
                 app.index_running = false;
-                app.refresh_index_rows();
-                if errors.is_empty() {
-                    app.toast(format!("Index rebuilt: {} items", format_count(total)), 1, None);
-                } else {
-                    app.error(format!("Index rebuilt with errors: {}", errors[0]));
+                match errors.first().map(String::as_str) {
+                    None => {
+                        let text = format!("The index is ready: {} items", format_count(total));
+                        app.end_side_job(id, JobState::Done, &text);
+                        app.toast(text, 1, None);
+                    }
+                    Some("Cancelled") => app.end_side_job(id, JobState::Cancelled, "Indexing was cancelled"),
+                    Some(e) => {
+                        app.end_side_job(id, JobState::Failed, "The index couldn't be built");
+                        app.error(format!("The index couldn't be built: {e}"));
+                    }
                 }
+                app.start_live_index();
+                app.refresh_index_rows();
             });
         });
     }
@@ -819,12 +839,13 @@ fn cached_disk_space(root: &Path) -> Option<(u64, u64)> {
     })
 }
 
-fn build_storage_state(s: &super::state::StorageData) -> StorageState {
+fn build_storage_state(s: &super::state::StorageData, filter: &str) -> StorageState {
     let mut st = StorageState {
         root: s.root.as_str().into(),
         running: s.running,
         progress: s.progress.as_str().into(),
         side_tab: s.side_tab,
+        view: s.view,
         drive_usage: -1.0,
         ..Default::default()
     };
@@ -878,8 +899,21 @@ fn build_storage_state(s: &super::state::StorageData) -> StorageState {
             .collect(),
     );
     let base = node.size.max(1) as f32;
+    // The Sort menu and the filter box apply to the lists.
+    let needle = filter.trim().to_lowercase();
+    let hit = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
+    let mut folders: Vec<usize> = tree.largest_folders(cur, if needle.is_empty() { 60 } else { 5000 }).into_iter().filter(|&i| hit(&tree.nodes[i].name)).collect();
+    match s.sort {
+        1 => folders.sort_by(|&a, &b| cairn::util::natural_cmp(&tree.nodes[a].name, &tree.nodes[b].name)),
+        2 => folders.sort_by_key(|&i| tree.nodes[i].file_count),
+        _ => folders.sort_by_key(|&i| tree.nodes[i].size),
+    }
+    if !s.asc {
+        folders.reverse();
+    }
+    folders.truncate(200);
     st.folders = vec_model(
-        tree.largest_folders(cur, 60)
+        folders
             .into_iter()
             .map(|i| {
                 let n = &tree.nodes[i];
@@ -895,11 +929,17 @@ fn build_storage_state(s: &super::state::StorageData) -> StorageState {
             })
             .collect(),
     );
+    let mut files: Vec<&(PathBuf, u64, Category)> = tree.largest_files.iter().filter(|(p, _, _)| cairn::fs::paths::is_within(p, &node.path) && hit(&display_name(p))).take(200).collect();
+    match s.sort {
+        1 => files.sort_by(|a, b| cairn::util::natural_cmp(&display_name(&a.0), &display_name(&b.0))),
+        _ => files.sort_by_key(|f| f.1),
+    }
+    if !s.asc {
+        files.reverse();
+    }
     st.files = vec_model(
-        tree.largest_files
-            .iter()
-            .filter(|(p, _, _)| cairn::fs::paths::is_within(p, &node.path))
-            .take(100)
+        files
+            .into_iter()
             .map(|(p, size, cat)| SizeRow {
                 name: display_name(p).into(),
                 path: p.to_string_lossy().to_string().into(),
@@ -913,7 +953,15 @@ fn build_storage_state(s: &super::state::StorageData) -> StorageState {
     );
     let total_root = tree.nodes[0].size.max(1) as f32;
     let mut types: Vec<(&Category, &(u64, u64))> = tree.by_type.iter().collect();
-    types.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    types.retain(|t| hit(t.0.label()));
+    types.sort_by(|a, b| {
+        let o = match s.sort {
+            1 => a.0.label().cmp(b.0.label()),
+            2 => a.1.1.cmp(&b.1.1),
+            _ => a.1.0.cmp(&b.1.0),
+        };
+        if s.asc { o } else { o.reverse() }
+    });
     st.types = vec_model(
         types
             .into_iter()
@@ -931,14 +979,17 @@ fn build_storage_state(s: &super::state::StorageData) -> StorageState {
     st
 }
 
-fn build_dup_state(d: &super::state::DupsData) -> DupState {
+fn build_dup_state(d: &super::state::DupsData, filter: &str) -> DupState {
+    let needle = filter.trim().to_lowercase();
     let marked_size: u64 = d.marked.iter().filter_map(|&(g, _)| d.groups.get(g).map(|gr| gr.size)).sum();
     let groups: Vec<DupGroup> = d
         .groups
         .iter()
-        .take(300)
         .enumerate()
+        .filter(|(_, g)| needle.is_empty() || g.files.iter().any(|f| f.path.to_string_lossy().to_lowercase().contains(&needle)))
+        .take(300)
         .map(|(gi, g)| DupGroup {
+            index: gi as i32,
             size: format_size(g.size).into(),
             count: g.files.len() as i32,
             wasted: format_size(g.wasted()).into(),
@@ -959,7 +1010,7 @@ fn build_dup_state(d: &super::state::DupsData) -> DupState {
         .collect();
     let mut status = d.status.clone();
     if d.groups.len() > 300 {
-        status.push_str(&format!(" · showing the 300 largest of {}", format_count(d.groups.len() as u64)));
+        status.push_str(&format!(" · showing the first 300 of {}", format_count(d.groups.len() as u64)));
     }
     DupState {
         root: d.root.as_str().into(),
@@ -969,7 +1020,56 @@ fn build_dup_state(d: &super::state::DupsData) -> DupState {
         marked_count: d.marked.len() as i32,
         marked_size: format_size(marked_size).into(),
         has_data: d.has_data,
+        compact: d.compact,
     }
+}
+
+// ---- saved searches ------------------------------------------------------------
+
+/// A search as one line per setting.
+pub fn encode_search(s: &SearchState, root: &Path) -> String {
+    format!(
+        "folder={}\nquery={}\ncontent={}\nwhere={}\ntype={}\nsize={}\ndate={}\nregex={}\ncase={}\nhidden={}",
+        root.display(),
+        s.query.replace('\n', " "),
+        s.content.replace('\n', " "),
+        s.scope_index,
+        s.type_filter,
+        s.size_filter,
+        s.date_filter,
+        s.use_regex as u8,
+        s.case_sensitive as u8,
+        s.include_hidden as u8
+    )
+}
+
+pub fn decode_search(data: &str) -> (SearchState, PathBuf) {
+    let get = |k: &str| data.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
+    let n = |k: &str| get(k).parse::<i32>().unwrap_or(0);
+    let s = SearchState {
+        query: get("query").into(),
+        content: get("content").into(),
+        scope_index: n("where"),
+        type_filter: n("type"),
+        size_filter: n("size"),
+        date_filter: n("date"),
+        use_regex: n("regex") != 0,
+        case_sensitive: n("case") != 0,
+        include_hidden: n("hidden") != 0,
+        ..Default::default()
+    };
+    (s, PathBuf::from(get("folder")))
+}
+
+/// "report ext:pdf in Documents", for tooltips.
+pub fn describe_search(data: &str) -> String {
+    let (s, root) = decode_search(data);
+    let mut what = s.query.to_string();
+    if !s.content.is_empty() {
+        what.push_str(&format!(" containing \"{}\"", s.content));
+    }
+    let place = if s.scope_index == 1 { "the index".to_string() } else { display_name(&root) };
+    format!("{} in {place}", if what.trim().is_empty() { "Everything that fits the filters" } else { what.trim() })
 }
 
 /// The project folder this program was built in, found from where the program
@@ -1022,6 +1122,26 @@ pub fn schedule_snapshot(ui: &AppWindow, spec: String) {
                 app.panes[p].pending_select = vec![target];
             }
             "recycle" => app.navigate_to(p, Location::RecycleBin),
+            "picker" => {
+                app.navigate_to(p, Location::Folder(samples.clone()));
+                app.pick(super::picker::Ask::new(super::picker::Want::Files, "Open", "Open").types(&[("All files", &[]), ("Pictures", &["png", "jpg"])]), |_, _| {});
+            }
+            "saver" => app.pick(super::picker::Ask::new(super::picker::Want::Save, "Save as", "Save").types(&[("Text document", &["txt"]), ("Markdown", &["md"])]).dir(Some(samples.clone())).name("notes.txt"), |_, _| {}),
+            "newfile" | "props" | "quick" | "tidy" | "pack" | "note" | "tags" | "columns" | "grouped" | "deep" | "shelf" | "view-menu" | "sort-menu" | "new-menu" => app.navigate_to(p, Location::Folder(samples.clone())),
+            "compare" => {
+                app.navigate_to(p, Location::Folder(project.join("src")));
+                app.toggle_split();
+                app.navigate_to(1, Location::Folder(project.join("ui")));
+            }
+            "address" => app.navigate_to(p, Location::Home),
+            "home-list" => {
+                app.navigate_to(p, Location::Home);
+                app.ui().global::<HomeData>().set_view(1);
+            }
+            "settings-find" => {
+                app.navigate_to(p, Location::Settings);
+                app.filter_changed(p, "hidden");
+            }
             sc if sc.starts_with("find:") => {
                 // find:<file>:<words>
                 let mut parts = sc.splitn(3, ':').skip(1);
@@ -1135,6 +1255,35 @@ pub fn schedule_snapshot(ui: &AppWindow, spec: String) {
                 app.term_key("\n", false, false, false);
             }
             "shells-menu" => app.term_menu(420.0, 300.0),
+            "newfile" => app.open_new_file(None),
+            "props" => {
+                app.pane().model.select_row(2, false, false);
+                app.show_properties();
+            }
+            "quick" => {
+                let row = app.pane().model.row_of_path(&samples_dir().join("report.docx")).unwrap_or(0);
+                app.pane().model.select_row(row, false, false);
+                app.quick_look();
+            }
+            "tidy" | "compare" => {
+                app.run_command(&screen2);
+            }
+            "note" => app.run_command("folder-note"),
+            "pack" => {
+                app.pane().model.select_all();
+                app.run_command("compress");
+            }
+            "columns" => app.column_menu(0, 3, 700.0, 170.0),
+            "grouped" => app.set_group(0, Some(cairn::fs::columns::Col::Type)),
+            "deep" => app.filter_changed(0, "main"),
+            "shelf" => {
+                app.pane().model.select_all();
+                app.run_command("shelf-add");
+            }
+            "view-menu" => app.open_toolbar_menu("view", 600.0, 60.0),
+            "sort-menu" => app.open_toolbar_menu("sort", 520.0, 60.0),
+            "new-menu" => app.open_toolbar_menu("new", 260.0, 60.0),
+            "address" => app.run_command("address"),
             sc if sc.starts_with("find:") => {
                 let q = sc.splitn(3, ':').nth(2).unwrap_or("").to_string();
                 app.ui().global::<PreviewData>().set_find_open(true);

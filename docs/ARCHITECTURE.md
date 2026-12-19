@@ -40,7 +40,13 @@ src/
     theme.rs           colour themes, accents, terminal schemes
     personalize.rs     loading and saving the look, startup and shortcut options
     window.rs          window placement, full screen, second start
-    places.rs          Recycle Bin view, ZIP browsing/extraction, lasso, drag-out, folder sizes
+    places.rs          Recycle Bin view, lasso, drag-out, folder sizes
+    lists.rs           looks of lists: columns, sorting, groups, value filters, subfolder filter, tags
+    archives.rs        browsing, extracting, changing and creating archives; passwords
+    properties.rs      properties window: reading in the background, checking, applying
+    picker.rs          open/save/choose-folder window (a third pane), also for `--pick`
+    features.rs        new file, paste as file, shelf, tidy up, notes, saved searches, locks
+    compare.rs         comparing and updating two folders
     terminal.rs        built-in terminal panel (lazy line model over the VT screen)
     selftest.rs        end-to-end self-test (`--self-test`)
     commands.rs        command registry, default shortcuts, chord parsing
@@ -50,7 +56,13 @@ src/
     paths.rs           input normalisation, copy-path formats, unique names
     jobs.rs            JobEngine: queue, copy/move/delete, pause/cancel, conflicts
     recycle.rs         send to Recycle Bin (long paths via IFileOperation), list/restore/purge/empty
-    zip.rs             ZIP/ZIP64 reader with streaming inflate (archives as folders)
+    zip.rs, zipcrypt.rs  ZIP/ZIP64 reader and writer; ZipCrypto (read) and AES (read, write)
+    archive.rs         one interface over ZIP, 7z, TAR and RAR; changes write a new file, then swap
+    rar.rs             RAR 4/5 listing; unpacking through the system's tar, 7-Zip or UnRAR
+    columns.rs         every column: text, order, groups, stored layout
+    templates.rs       file types and their starting content
+    tidy.rs, foldercmp.rs  plans for tidying and comparing (pure) and carrying them out
+    git.rs             reads `.git/index` and `.gitignore`; never runs Git
     rename.rs          batch rename planner (pure) and executor
     watcher.rs         ReadDirectoryChangesW folder watcher
     history.rs         operation history and undo validation
@@ -58,8 +70,8 @@ src/
     query.rs           query + filter parsing (`ext:`, `size:`, `modified:`)
     walker.rs          bounded parallel walker streaming matches
     content.rs         chunked content matching, binary detection, snippets
-    index.rs           optional SQLite filename index
-    mft.rs             NTFS MFT enumeration (FSCTL_ENUM_USN_DATA) for whole-drive indexes
+    index.rs           optional SQLite index: names, sizes, dates; parallel walk, changes one by one
+    live.rs            keeps indexes current: NTFS change journal (no elevation) or folder watchers
     docx.rs            .docx text extraction (minimal ZIP reader + miniz_oxide)
   analysis/
     scan.rs            size tree scanner with progress/cancel
@@ -74,7 +86,10 @@ src/
     flow.rs            small word processor: paragraphs, tables, pictures → pages
     scene.rs           pages as drawing items; drawing to pixels; find with positions
     ooxml.rs           package, relationships, theme colours, numbering formats
-    docx.rs, pptx.rs   Word → flow, PowerPoint → scenes
+    docx.rs, pptx.rs   Word → flow (with sections), PowerPoint → scenes; SmartArt
+    chart.rs           charts of Word and PowerPoint files, drawn from their numbers
+    math.rs            equations (Office's OMML)
+    legacy.rs          .doc, .xls and .ppt from before 2007 (compound files)
     richdoc.rs         OpenDocument, RTF, HTML/e-books, Markdown, font samples
     sheet.rs           Excel workbooks: styles, number formats, merged cells
     pdfdoc.rs          PDF pages and text positions (hayro)
@@ -92,6 +107,7 @@ src/
     hotkey.rs          Start menu shortcut key and Win+E (Windows)
     instance.rs        one window: named pipe / Unix socket
     office.rs          Office automation through a hidden, read-only instance (Windows)
+    fileinfo.rs        attributes, dates, size on disk, marks of downloads, who uses a file
     trash.rs           FreeDesktop Trash, ~/.Trash (Unix)
   db.rs                SQLite schema, migrations, settings/bookmarks/recent/workspaces
   util.rs              formatting (sizes, dates, durations), small helpers
@@ -103,6 +119,8 @@ ui/
   sidebar.slint, tabs.slint, toolbar.slint, filelist.slint, home.slint,
   search.slint, storage.slint, preview.slint, settings.slint,
   operations.slint, dialogs.slint, palette.slint,
+  overlays.slint (properties, file window, new file, compress, tidy, compare,
+  Quick Look, column menu),
   tooltip.slint (single global tooltip layer), recycle.slint (Recycle Bin and
   archive views), terminal.slint (terminal panel)
 ```

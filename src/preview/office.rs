@@ -119,7 +119,7 @@ pub fn extract(path: &Path, max_rows: usize) -> Result<Doc, String> {
             Ok(Doc::Text(rtf_text(&String::from_utf8_lossy(&bytes))))
         }
         "csv" | "tsv" => {
-            let bytes = read_limited(path, 32 * 1024 * 1024)?;
+            let bytes = read_limited(path, 256 * 1024 * 1024)?;
             let (text, _) = super::text::decode(&bytes, true).map_err(|_| "This file isn't text.".to_string())?;
             let delim = if ext(path) == "tsv" { '\t' } else { sniff_delimiter(&text) };
             let (rows, truncated) = parse_csv(&text, delim, max_rows);
@@ -388,6 +388,7 @@ pub fn parse_csv(text: &str, delim: char, max_rows: usize) -> (Vec<Vec<String>>,
     let mut row = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
+    let mut cells = 0;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if quoted {
@@ -411,7 +412,8 @@ pub fn parse_csv(text: &str, delim: char, max_rows: usize) -> (Vec<Vec<String>>,
             }
             row.push(std::mem::take(&mut field));
             rows.push(std::mem::take(&mut row));
-            if rows.len() >= max_rows {
+            cells += rows.last().map_or(0, Vec::len);
+            if rows.len() >= max_rows || cells >= super::sheet::MAX_CELLS {
                 return (rows, chars.peek().is_some());
             }
         } else {

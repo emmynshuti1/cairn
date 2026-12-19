@@ -4,7 +4,13 @@
 
 pub mod commands;
 pub mod model;
+mod archives;
+mod compare;
+mod features;
+mod lists;
 mod menus;
+mod picker;
+mod properties;
 mod nav;
 mod ops;
 mod places;
@@ -33,6 +39,8 @@ use cairn::fs::listing::DirLoader;
 
 use crate::*;
 use model::{FileListModel, ThumbCache, ThumbKind, ThumbRequest};
+pub use picker::pick_for_others;
+use state::ListLook;
 pub use state::{Location, Pane};
 
 thread_local! {
@@ -72,17 +80,23 @@ pub enum ConfirmAction {
     CloseWithJobs,
     DeleteDupsPermanently(Vec<PathBuf>),
     InstallShell(cairn::term::profiles::Profile),
+    ArchiveDelete(Vec<String>),
+    Sync,
 }
 
 pub enum InputPurpose {
     NewFolder(PathBuf),
     NewFile(PathBuf),
     SaveWorkspace,
+    SaveSearch(String),
+    ArchiveFolder,
+    ArchiveRename(String),
 }
 
 #[derive(Clone)]
 pub enum ToastAction {
     Undo(u64),
+    Retry(u64),
     OpenOperations,
 }
 
@@ -98,7 +112,13 @@ pub struct Settings {
     pub folders_first: bool,
     pub confirm_recycle: bool,
     pub conflict_policy: i32,
-    pub default_view: i32,
+    /// View and sort order of folders opened for the first time.
+    pub default_look: ListLook,
+    pub home_sort: i32,
+    pub home_view: i32,
+    /// The filter box looks in subfolders too.
+    pub deep_filter: bool,
+    pub git_status: bool,
     pub restore_session: bool,
     pub system_icons: bool,
     pub terminal: i32,
@@ -117,7 +137,8 @@ pub struct App {
     pub ui: slint::Weak<AppWindow>,
     pub db: Db,
     pub data_dir: PathBuf,
-    pub panes: [Pane; 2],
+    /// The two panes, and the list in the open/save dialog.
+    pub panes: [Pane; 3],
     pub active: usize,
     pub split: bool,
     pub settings: Settings,
@@ -132,7 +153,6 @@ pub struct App {
     pub confirm: Option<ConfirmAction>,
     pub input: Option<InputPurpose>,
     pub rename_inputs: Vec<cairn::fs::rename::RenameInput>,
-    pub props_path: Option<PathBuf>,
     pub menu: menus::MenuContext,
     pub palette: Vec<menus::PaletteAction>,
     pub toast_action: Option<ToastAction>,
@@ -154,6 +174,36 @@ pub struct App {
     /// Background folder-size calculation for the visible listing.
     pub size_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub size_cache: HashMap<PathBuf, (u64, std::time::SystemTime)>,
+    /// Colour tags by [`cairn::db::tag_key`], and the names of the colours.
+    pub tags: HashMap<PathBuf, u8>,
+    pub tag_names: Rc<Vec<String>>,
+    /// The column whose drop-down is open.
+    pub column_menu_for: Option<(usize, cairn::fs::columns::Col)>,
+    pub picker: Option<picker::Picker>,
+    pub props: properties::Props,
+    /// Passwords typed for archives, kept only while Cairn runs.
+    pub passwords: HashMap<PathBuf, String>,
+    pub ask_password: Option<archives::PasswordRequest>,
+    pub pack: Option<archives::PackRequest>,
+    /// Items collected to be copied or moved together.
+    pub shelf: Vec<PathBuf>,
+    pub tidy: Option<features::TidyPlan>,
+    pub compare: Option<compare::Comparison>,
+    /// Keeps the index up to date while Cairn runs.
+    pub index_watch: Option<cairn::search::live::LiveIndex>,
+    /// What Quick Look changed and puts back when it closes.
+    pub quick_look_restore: Option<(bool, f32)>,
+    /// Extracting, compressing and indexing: how to stop each of them.
+    pub side_jobs: HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub side_counter: u64,
+    /// Started with `--pick`: only the dialog is shown.
+    pub pick_only: bool,
+    pub new_file_dir: Option<PathBuf>,
+    /// A new file whose name is to be typed as soon as it is listed.
+    pub rename_when_listed: Option<PathBuf>,
+    pub note_for: Option<PathBuf>,
+    /// Tests and screenshots don't touch the real index.
+    pub no_background: bool,
 }
 
 impl App {
@@ -167,7 +217,7 @@ impl App {
 
     pub fn next_request_id(&mut self, pane: usize) -> u64 {
         self.req_counter += 1;
-        (self.req_counter << 1) | pane as u64
+        (self.req_counter << 2) | pane as u64
     }
 
     // ---- toasts and dialogs -------------------------------------------------
@@ -231,7 +281,8 @@ impl App {
     pub fn any_modal(&self) -> bool {
         let ui = self.ui();
         let d = ui.global::<Dialogs>();
-        d.get_confirm_visible() || d.get_input_visible() || d.get_conflict_visible() || d.get_rename_visible() || d.get_props_visible() || d.get_palette_visible() || d.get_menu_visible() || d.get_runner_visible()
+        let overlays = ui.global::<Overlays>();
+        overlays.get_any() || ui.global::<ColumnMenu>().get_visible() || d.get_confirm_visible() || d.get_input_visible() || d.get_conflict_visible() || d.get_rename_visible() || d.get_palette_visible() || d.get_menu_visible() || d.get_runner_visible()
     }
 
     pub fn request_list_focus(&self) {
@@ -325,7 +376,11 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
         folders_first: db.get_bool("folders-first", true),
         confirm_recycle: db.get_bool("confirm-recycle", false),
         conflict_policy: db.get_i32("conflict-policy", 0),
-        default_view: db.get_i32("default-view", 0),
+        default_look: ListLook { view: db.get_i32("default-view", 0), sort: ListLook::parse_sort(&db.get("default-sort").unwrap_or_default()), group: None },
+        home_sort: db.get_i32("home-sort", 0),
+        home_view: db.get_i32("home-view", 0),
+        deep_filter: db.get_bool("deep-filter", true),
+        git_status: db.get_bool("git-status", true),
         restore_session: db.get_bool("restore-session", true),
         system_icons: db.get_bool("system-icons", false),
         terminal: db.get_i32("terminal", 0),
@@ -338,9 +393,10 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
         search_threads: db.get_i32("search-threads", 2),
         content_limit_mb: db.get_i32("content-limit-mb", 20),
     };
-    let view = settings.default_view;
-    let left = Pane::new(FileListModel::new(thumbs.clone()), Location::Home, view);
-    let right = Pane::new(FileListModel::new(thumbs.clone()), Location::Home, view);
+    let pane = || Pane::new(FileListModel::new(thumbs.clone()), Location::Home, settings.default_look.clone());
+    let panes = [pane(), pane(), pane()];
+    let tags = db.tags();
+    let tag_names = Rc::new(features::tag_names(&db));
     let shortcuts = commands::effective(&db.shortcut_overrides());
     let history = db.history(200);
 
@@ -348,7 +404,27 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
         ui: ui.as_weak(),
         db,
         data_dir,
-        panes: [left, right],
+        panes,
+        tags,
+        tag_names,
+        column_menu_for: None,
+        picker: None,
+        props: Default::default(),
+        passwords: HashMap::new(),
+        ask_password: None,
+        pack: None,
+        shelf: Vec::new(),
+        tidy: None,
+        compare: None,
+        index_watch: None,
+        quick_look_restore: None,
+        side_jobs: HashMap::new(),
+        side_counter: 0,
+        pick_only: false,
+        new_file_dir: None,
+        rename_when_listed: None,
+        note_for: None,
+        no_background: snapshot.is_some() || self_test,
         active: 0,
         split: false,
         settings,
@@ -363,7 +439,6 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
         confirm: None,
         input: None,
         rename_inputs: Vec::new(),
-        props_path: None,
         menu: menus::MenuContext::default(),
         palette: Vec::new(),
         toast_action: None,
@@ -417,7 +492,8 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
 fn hook_window_events(ui: &AppWindow) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
     let queue: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
-    ui.window().on_winit_window_event(move |_w, ev| {
+    let pointer = std::cell::Cell::new((0.0f32, 0.0f32));
+    ui.window().on_winit_window_event(move |w, ev| {
         match ev {
             winit::event::WindowEvent::HoveredFile(_) => with_app(|a| {
                 let folder = a.pane().current_folder();
@@ -428,6 +504,8 @@ fn hook_window_events(ui: &AppWindow) {
                 a.ui().global::<Dialogs>().set_drag_label(label.into());
             }),
             winit::event::WindowEvent::HoveredFileCancelled => with_app(|a| a.drag_ended()),
+            winit::event::WindowEvent::CursorMoved { position, .. } => pointer.set((position.x as f32, position.y as f32)),
+            winit::event::WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. } => leave_field(w, pointer.get()),
             winit::event::WindowEvent::DroppedFile(p) => {
                 let first = queue.borrow().is_empty();
                 queue.borrow_mut().push(p.clone());
@@ -461,6 +539,24 @@ fn hook_window_events(ui: &AppWindow) {
     });
 }
 
+/// A click anywhere outside the address bar or filter box that is being typed
+/// in ends the typing, as in other programs.
+pub(crate) fn leave_field(w: &slint::Window, (x, y): (f32, f32)) {
+    let scale = w.scale_factor();
+    let (x, y) = (x / scale, y / scale);
+    with_app(move |a| {
+        let ui = a.ui();
+        let f = ui.global::<FocusRequest>();
+        let inside = x >= f.get_field_x() && x <= f.get_field_x() + f.get_field_w() && y >= f.get_field_y() && y <= f.get_field_y() + f.get_field_h();
+        if f.get_field_active() && !inside {
+            a.end_address_edit();
+            if !a.any_modal() {
+                a.request_list_focus();
+            }
+        }
+    });
+}
+
 fn wire_callbacks(ui: &AppWindow) {
     let b = ui.global::<Bridge>();
     b.on_command(|id| with_app(move |a| a.run_command(&id)));
@@ -487,15 +583,29 @@ fn wire_callbacks(ui: &AppWindow) {
     b.on_row_context(|pane, row, x, y| with_app(move |a| a.row_context(pane as usize, row as usize, x, y)));
     b.on_background_context(|pane, x, y| with_app(move |a| a.background_context(pane as usize, x, y)));
     b.on_background_clicked(|pane| with_app(move |a| a.background_clicked(pane as usize)));
-    b.on_sort_by(|pane, col| with_app(move |a| a.sort_by(pane as usize, col)));
+    b.on_sort_by(|pane, col, add| with_app(move |a| a.sort_by(pane as usize, col, add)));
+    b.on_column_width(|pane, id, w, done| with_app(move |a| a.column_width(pane as usize, id, w, done)));
+    b.on_column_moved(|pane, id, dx| with_app(move |a| a.column_move(pane as usize, id, dx)));
+    b.on_column_fit(|pane, id| with_app(move |a| a.column_fit(pane as usize, id)));
+    b.on_column_menu(|pane, id, x, y| with_app(move |a| a.column_menu(pane as usize, id, x, y)));
+    b.on_header_menu(|pane, id, x, y| with_app(move |a| a.header_menu(pane as usize, id, x, y)));
+    b.on_grid_cols_changed(|pane, cols| with_app(move |a| a.grid_cols_changed(pane as usize, cols)));
+    b.on_filter_accepted(|pane, text| with_app(move |a| a.filter_accepted(pane as usize, &text)));
+    b.on_filter_deep(|pane, on| with_app(move |a| a.set_deep(pane as usize, on)));
+    ui.global::<ColumnMenu>().on_action(|act, label| with_app(move |a| a.column_menu_action(&act, &label)));
+    features::wire(ui);
+    picker::wire(ui);
+    properties::wire(ui);
+    archives::wire(ui);
+    compare::wire(ui);
     b.on_icon_size_step(|d| with_app(move |a| a.step_icon_size(d)));
     b.on_set_view(|pane, v| with_app(move |a| a.set_view(pane as usize, v)));
     b.on_filter_changed(|pane, text| with_app(move |a| a.filter_changed(pane as usize, &text)));
     b.on_rename_commit(|pane, text| with_app(move |a| a.rename_commit(pane as usize, &text)));
     b.on_rename_cancel(|pane| with_app(move |a| a.rename_cancel(pane as usize)));
     b.on_lasso_begin(|pane, additive| with_app(move |a| a.lasso_begin(pane as usize, additive)));
-    b.on_lasso_rows(|pane, first, last| with_app(move |a| a.lasso_rows(pane as usize, first, last)));
-    b.on_lasso_grid(|pane, r0, r1, c0, c1, cols| with_app(move |a| a.lasso_grid(pane as usize, r0, r1, c0, c1, cols)));
+    b.on_lasso_band(|pane, y0, y1, row_h, head_h| with_app(move |a| a.lasso_band(pane as usize, y0, y1, row_h, head_h)));
+    b.on_lasso_grid(|pane, y0, y1, c0, c1, tile_h, head_h| with_app(move |a| a.lasso_grid(pane as usize, y0, y1, c0, c1, tile_h, head_h)));
     b.on_lasso_end(|pane| with_app(move |a| a.lasso_end(pane as usize)));
 
     b.on_drag_data(|pane, row| ops::make_drag_data(pane as usize, row));
@@ -506,6 +616,7 @@ fn wire_callbacks(ui: &AppWindow) {
     b.on_drag_ended(|| with_app(|a| a.drag_ended()));
     let td = ui.global::<TermData>();
     td.on_key(|text, ctrl, shift, alt| with_app_ret(true, move |a| a.term_key(&text, ctrl, shift, alt)));
+    td.on_mouse(|button, down, moved, col, row, held| with_app(move |a| a.term_mouse(button as u8, down, moved, col.max(0) as usize, row.max(0) as usize, held as u8)));
     td.on_resized(|cols, rows| with_app(move |a| a.term_resized(cols, rows)));
     td.on_command(|id| with_app(move |a| a.term_command(&id)));
     td.on_tab_select(|i| with_app(move |a| a.term_show(i as usize)));
@@ -570,9 +681,6 @@ fn wire_callbacks(ui: &AppWindow) {
     b.on_conflict_result(|choice| with_app(move |a| a.conflict_result(choice)));
     b.on_rename_dialog_changed(|| with_app(|a| a.rename_dialog_changed()));
     b.on_rename_dialog_result(|ok| with_app(move |a| a.rename_dialog_result(ok)));
-    b.on_props_apply(|| with_app(|a| a.props_apply()));
-    b.on_props_native(|| with_app(|a| a.props_native()));
-    b.on_props_close(|| with_app(|a| a.props_close()));
     b.on_palette_changed(|text| with_app(move |a| a.palette_filter(&text)));
     b.on_palette_run(|i| with_app(move |a| a.palette_run(i)));
     b.on_palette_close(|| with_app(|a| a.palette_close()));
@@ -613,7 +721,10 @@ impl App {
         p.set_confirm_recycle(s.confirm_recycle);
         p.set_conflict_policy(s.conflict_policy);
         p.set_restore_session(s.restore_session);
-        p.set_default_view(s.default_view);
+        p.set_default_view(s.default_look.view);
+        p.set_deep_filter(s.deep_filter);
+        p.set_git_status(s.git_status);
+        ui.global::<HomeData>().set_view(s.home_view);
         p.set_folders_first(s.folders_first);
         p.set_terminal(s.terminal);
         p.set_terminal_custom(s.terminal_custom.as_str().into());
@@ -639,18 +750,13 @@ impl App {
         l.set_split_ratio(self.db.get_f32("layout.split", 0.5));
         l.set_sidebar_visible(self.db.get_bool("layout.sidebar-visible", true));
         l.set_preview_visible(self.db.get_bool("layout.preview-visible", false));
-        l.set_show_created(self.db.get_bool("layout.show-created", false));
-        l.set_col_name(self.db.get_f32("layout.col-name", 320.0));
-        l.set_col_modified(self.db.get_f32("layout.col-modified", 150.0));
-        l.set_col_type(self.db.get_f32("layout.col-type", 130.0));
-        l.set_col_size(self.db.get_f32("layout.col-size", 90.0));
-        l.set_col_created(self.db.get_f32("layout.col-created", 150.0));
-        l.set_col_folder(self.db.get_f32("layout.col-folder", 260.0));
         self.init_personalization();
         self.refresh_shortcut_rows();
         self.refresh_index_rows();
         self.seed_quick_access();
         self.refresh_home();
+        self.refresh_tag_list();
+        self.start_live_index();
         self.refresh_history_rows();
         self.refresh_jobs_ui();
         self.start_timers();

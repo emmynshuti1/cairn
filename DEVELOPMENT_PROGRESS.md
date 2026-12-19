@@ -1,6 +1,6 @@
 # Cairn — Development Progress
 
-_Last updated: 2026-12-18_
+_Last updated: 2026-12-20_
 
 ## Phase status
 
@@ -14,7 +14,32 @@ _Last updated: 2026-12-18_
 | 6. Storage intelligence and previews | ✅ treemap, largest folders/files, by type, folder sizes, duplicates; previews for images, text/code (highlighted), PDF (Windows engine), .docx text, thumbnails + metadata |
 | 7. Productivity and innovative features | ✅ operation queue (pause/resume/cancel/retry), safe Replace, honest undo, command palette, remappable shortcuts, terminal + command runner, path formats, native Windows menu, external drops |
 | 8. Testing, debugging, optimisation | ✅ unit tests, end-to-end `--self-test`, performance check, visual review; bugs found and fixed are listed below |
-| 9. Windows executable and installer | ✅ (v0.3.1) `dist\cairn.exe` (icon, version info, manifest), `dist\cairn-setup.exe` (18 MB, compressed payload), portable zip + SHA-256 sums via `scripts/package.ps1` |
+| 9. Windows executable and installer | ✅ (v0.4.0) `dist\cairn.exe` (icon, version info, manifest), `dist\cairn-setup.exe` (18 MB, compressed payload), portable zip + SHA-256 sums via `scripts/package.ps1` |
+
+## Version 0.4.0 (2026-12-20)
+
+**Asked for**
+
+| Request | Done |
+| --- | --- |
+| View and Sort greyed out on Home, Settings, Recycle Bin, Storage | Both, and *New*, work on every page with choices that fit it |
+| Address bar keeps asking for a path | ×, Esc, a click anywhere else, or opening another page ends it |
+| Few properties | Six pages: general, edit (dates, attributes or permissions, also for many items and whole folders), details, security, checksums, in use |
+| A file-open window like Explorer's | Own window for open, save and choose folder; used by *Open file*, *Copy to*, *Move to*, *Extract to* and, from scripts, `cairn --pick` |
+| Sorting columns behind Explorer | 18 columns, reorder, fit, several sort keys, groups, and value filters from the header |
+| *New* has three options | Common types in the menu, about 40 in a window with a type list, own templates, any extension |
+| Filter stops at the current folder | Looks into all subfolders (can be switched off), with the typed filters of the search |
+
+**Limitations removed**
+
+- Charts, SmartArt and equations are drawn. Text runs up, down or at an angle; every section has its own page size.
+- Limits: 2,000 pages (was 400), Excel's full 1,048,576 × 16,384 grid with at most 4 million cells (was 20,000 × 256).
+- `.doc`, `.xls` and `.ppt` open without Office.
+- The index has sizes and dates, is built without administrator approval and keeps itself up to date.
+- The terminal reports the mouse to programs that ask for it.
+- 7z, RAR and TAR; passwords; archives can be changed and created.
+
+**New ideas**: tags · saved searches · compare and update two folders · shelf · Quick Look · tidy up · what's using this file · Git status · paste text or pictures as a file · folder notes.
 
 ## Version 0.3.1 (2026-12-19)
 
@@ -79,9 +104,6 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 - Try the macOS version by hand (only the automatic tests have run on a Mac) and publish packages from the CI workflow.
 - Azure Cloud Shell was tested against a local stand-in for the service, not with a real Azure account.
 - A hands-on pass with mouse and keyboard (checklist in `docs/TESTING_REPORT.md` §7).
-- Charts, SmartArt and equations in Cairn's own document view (shown as labelled boxes; *Show exact layout* has them).
-- Live USN-journal updates for drive indexes (today: rebuild on request).
-- 7z, RAR and TAR archives — ZIP family only for now.
 - Code signing of the executable and installer (needs a certificate).
 
 ## Building notes
@@ -89,11 +111,11 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 - `scripts/package.ps1` removes local folder names from the programs, so builds don't reveal who made them.
 
 ## Known bugs / limitations
-- **Document pages** are Cairn's own layout: line and page breaks can differ from Word's. Vertical and rotated text is drawn upright, and mixed page sizes use the first section's. Documents stop at 400 pages, sheets at 20,000 rows and 256 columns. Old binary formats (.doc, .xls, .ppt) need Office or LibreOffice.
-- **Drive index** lists names and paths but not sizes or dates; it needs administrator approval each time it is rebuilt.
-- **Terminal** has no mouse reporting for full-screen programs.
-- **Archives** are ZIP-family and read-only; encrypted entries can't be opened.
-- **Linux/macOS:** no Explorer menu, drag-out, media details, whole-drive index, Cloud Shell or system-wide shortcut.
+- **Document pages** are Cairn's own layout: line and page breaks can differ from Word's. Text in columns runs in one column. 3-D charts are drawn flat. Pictures and charts inside Excel sheets aren't shown.
+- **Old formats:** password-protected files and those from before Office 97 can't be read. `.ppt` shapes other than the common ones are drawn as boxes.
+- **RAR** is read-only and needs Windows 11, macOS, 7-Zip or UnRAR to unpack.
+- **Index:** changes made while Cairn was closed are found on NTFS drives; elsewhere at the next rebuild.
+- **Linux/macOS:** no Explorer menu, drag-out, media details, Cloud Shell or system-wide shortcut.
 
 ## Bugs found during testing and fixed
 | Found by | Bug | Fix |
@@ -122,9 +144,13 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 | v0.2 snapshot | Duplicate "Dimensions" row in image metadata | Metadata keys de-duplicated |
 | v0.2 snapshot | Hex view wasted a column on line numbers | Offset column only |
 | v0.2 compile | Terminal height bound to window height (layout loop) | Height clamped while dragging instead |
+| v0.4 snapshot | A file selected in a long or grouped list wasn't scrolled into view | The list scrolls once more after its new rows are laid out |
+| v0.4 snapshot | Column headings stood 12 px right of their cells; the preview said "Nothing selected" while a document loaded | Same widths; the name with a loading mark |
+| v0.4 self-test | Typing `name.7z` made `name.7z.7z`; view shortcuts did nothing on Home; General properties had five facts | All corrected |
+| v0.4 page review | SmartArt text too high, subtitles of old slides with bullets, hyphens for minus signs | Space after the last paragraph ignored; derived text styles; real minus signs |
 
 ## Testing results
-See `docs/TESTING_REPORT.md`. Latest (v0.3.1): engine 135/135 on Windows (+3 opt-in) and 111/111 on macOS and Linux, controller 12/12, installer 3/3, end-to-end self-test 36/36 on Windows, on Linux (Ubuntu 24.04) and on GitHub's Apple-silicon Mac.
+See `docs/TESTING_REPORT.md`. Latest (v0.4.0): engine 170/170 on Windows (+2 opt-in), controller 17/17, installer 3/3, end-to-end self-test 67/67 on Windows and on Linux (Ubuntu 24.04). Every version is also tested on GitHub's Windows, Linux and Apple-silicon machines.
 
 ## Architectural decisions
 1. **Rust + Slint + windows crate + SQLite**, no async runtime; long-lived worker threads with channels; results return to the UI thread with `invoke_from_event_loop` and a thread-local controller (`with_app`/`post`).
@@ -146,5 +172,7 @@ See `docs/TESTING_REPORT.md`. Latest (v0.3.1): engine 135/135 on Windows (+3 opt
 17. **One tooltip layer** instead of per-widget bubbles, so a tooltip can never outlive its owner or be clipped.
 18. **Lazy, disk-backed text preview** (newline offset index + on-demand line reads) instead of loading text; the same model renders hex for binaries.
 19. **Office formats parsed directly** (OOXML/ODF XML inside ZIP) — no Office installation, COM automation or external converter.
-20. **Elevation only in a helper**: the MFT indexer is the same executable started with `runas` for one task; it writes only into an existing Cairn data folder.
+20. **No elevation at all** (since 0.4.0): the index walks the drive and follows the NTFS change journal, which Windows lets every user read. The earlier helper that read the file table as administrator is gone.
+21. **No new RAR decoder:** Cairn reads the list itself and leaves unpacking to programs that are already on the computer.
+22. **Git is read, not run:** Cairn compares the index file with the folder, so opening a folder never starts a program from a repository's settings.
 21. **ConPTY + own VT emulator** for the terminal, drawn with the same lazy-model technique as file lists.

@@ -12,8 +12,7 @@ use cairn::fs::paths;
 use cairn::util::{format_count, format_size, plural};
 use cairn::platform::shell::{self, DriveKind, KnownFolder};
 
-use super::model::{SortCol, ThumbWant};
-use super::state::{Location, Pane, Tab};
+use super::state::{ListLook, Location, Pane, Tab};
 use super::{post, vec_model, App};
 use crate::*;
 
@@ -61,9 +60,17 @@ impl App {
             message: pane.message.as_str().into(),
             message_is_error: pane.message_is_error,
             files: slint::ModelRc::from(pane.model.clone() as std::rc::Rc<dyn slint::Model<Data = FileRow>>),
-            view: tab.view,
-            sort_col: tab.sort,
-            sort_asc: tab.asc,
+            grid_lines: slint::ModelRc::from(pane.grid.clone() as std::rc::Rc<dyn slint::Model<Data = GridLine>>),
+            columns: slint::ModelRc::from(pane.column_specs.clone() as std::rc::Rc<dyn slint::Model<Data = ColumnSpec>>),
+            view: tab.look.view,
+            grouped: tab.look.group.is_some(),
+            focus_headers: pane.model.focused_row().map(|r| pane.model.headers_until(r) as i32).unwrap_or(0),
+            focus_line: pane.model.focused_row().map(|r| pane.model.grid_position(r).0 as i32).unwrap_or(0),
+            focus_line_headers: pane.model.focused_row().map(|r| pane.model.grid_position(r).1 as i32).unwrap_or(0),
+            total_headers: pane.model.headers_until(usize::MAX) as i32,
+            archive_note: self.archive_note(p).into(),
+            note: if matches!(loc, Location::Folder(_)) { self.db.note(loc.path().unwrap_or(Path::new(""))) } else { String::new() }.into(),
+            git_branch: pane.git_branch.as_str().into(),
             count: count as i32,
             selected_count: pane.model.selection_count() as i32,
             status: self.status_text(p).into(),
@@ -75,10 +82,13 @@ impl App {
             scroll_token: pane.scroll_token,
         };
         let pd = ui.global::<PaneData>();
-        if p == 0 {
-            pd.set_left(state);
-        } else {
-            pd.set_right(state);
+        match p {
+            0 => pd.set_left(state),
+            1 => pd.set_right(state),
+            _ => {
+                pd.set_picker(state);
+                return self.picker_synced();
+            }
         }
         pd.set_active_pane(self.active as i32);
         pd.set_split(self.split);
@@ -103,6 +113,8 @@ impl App {
                 if total > n && matches!(loc, Location::Folder(_)) {
                     s.push_str(&format!(" ({} hidden or filtered)", format_count(total - n)));
                 }
+                s.push_str(&self.filter_note(p));
+                s.push_str(&self.picks_note(p));
                 let sel = pane.model.selected_entries();
                 if !sel.is_empty() {
                     let files: u64 = sel.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
@@ -111,6 +123,9 @@ impl App {
                     if files + dirs > 0 {
                         s.push_str(&format!(" ({})", format_size(files + dirs)));
                     }
+                }
+                if !pane.git_branch.is_empty() {
+                    s.push_str(&format!("  ·  {}", pane.git_branch));
                 }
                 if let (Location::Folder(_), Some((free, total))) = (loc, pane.free_space) {
                     s.push_str(&format!("  ·  {} free of {}", format_size(free), format_size(total)));
@@ -147,7 +162,8 @@ impl App {
     }
 
     pub fn navigate_to(&mut self, p: usize, loc: Location) {
-        // A path inside a ZIP archive (from the breadcrumbs or address bar)
+        self.end_address_edit();
+        // A path inside an archive (from the breadcrumbs or address bar)
         // opens the archive at that folder.
         let loc = match loc {
             Location::Folder(path) if !path.exists() => match archive_location(&path) {
@@ -162,7 +178,7 @@ impl App {
                 Err(msg) => {
                     // Opening a file path from the address bar opens the file.
                     if path.is_file() {
-                        self.open_file(&path);
+                        if p > 1 { self.picker_take(&path) } else { self.open_file(&path) }
                     } else {
                         self.error(msg);
                     }
@@ -287,7 +303,15 @@ impl App {
         pane.message_is_error = false;
         let loc = pane.tab().location().clone();
         self.hide_tip();
+        self.stop_deep(p);
         let pane = &mut self.panes[p];
+        pane.git_branch.clear();
+        // A filter belongs to the place it was typed in.
+        if pane.filter_for.as_ref() != Some(&loc) {
+            pane.filter_for = Some(loc.clone());
+            pane.tab_mut().filter.clear();
+            pane.tab_mut().picks.clear();
+        }
         // Stop watching anything this pane no longer shows.
         if pane.watched.as_ref() != loc.path().map(Path::to_path_buf).as_ref() || !matches!(loc, Location::Folder(_)) {
             pane.watcher = None;
@@ -295,36 +319,10 @@ impl App {
         }
         match &loc {
             Location::Folder(path) => {
-                // Per-folder view: view mode, sort order and column widths.
-                if let Some(v) = self.db.folder_view(path) {
-                    let tab = pane.tab_mut();
-                    tab.view = v.view;
-                    tab.sort = v.sort;
-                    tab.asc = v.asc;
-                    if p == self.active {
-                        let ui = self.ui.upgrade().expect("window");
-                        apply_widths(&ui, &v.widths);
-                    }
-                }
+                // Each folder keeps its own view, sort order and columns.
+                self.load_look(p);
+                self.apply_look(p);
                 let pane = &mut self.panes[p];
-                let view = pane.tab().view;
-                let (sort, asc, filter) = (pane.tab().sort, pane.tab().asc, pane.tab().filter.clone());
-                let s = &self.settings;
-                let thumbs = if view == 2 { ThumbWant::Thumbnails } else if s.system_icons { ThumbWant::SmallIcons } else { ThumbWant::None };
-                let (sh, se, ff) = (s.show_hidden, s.show_extensions, s.folders_first);
-                let si = s.system_icons;
-                pane.model.set_options(|o| {
-                    o.system_icons = si;
-                    o.root = None;
-                    o.sort = SortCol::from_i32(sort);
-                    o.asc = asc;
-                    o.filter = filter;
-                    o.show_hidden = sh;
-                    o.show_extensions = se;
-                    o.folders_first = ff;
-                    o.search_mode = false;
-                    o.thumbs = thumbs;
-                });
                 if pane.listed.as_ref() != Some(path) {
                     pane.model.clear();
                 }
@@ -343,24 +341,9 @@ impl App {
             }
             Location::Search(_) => {
                 let results = pane.tab().search.results.clone();
-                let s = &self.settings;
-                let view = pane.tab().view;
-                let thumbs = if view == 2 { ThumbWant::Thumbnails } else if s.system_icons { ThumbWant::SmallIcons } else { ThumbWant::None };
-                let se = s.show_extensions;
-                let (sort, asc) = (pane.tab().sort, pane.tab().asc);
-                let si = s.system_icons;
-                let root = loc.path().map(Path::to_path_buf);
-                pane.model.set_options(|o| {
-                    o.system_icons = si;
-                    o.root = root;
-                    o.search_mode = true;
-                    o.filter.clear();
-                    o.show_extensions = se;
-                    o.thumbs = thumbs;
-                    o.sort = SortCol::from_i32(sort);
-                    o.asc = asc;
-                    o.folders_first = false;
-                });
+                self.load_look(p);
+                self.apply_look(p);
+                let pane = &mut self.panes[p];
                 pane.model.set_entries(results, &[]);
                 pane.listed = None;
                 pane.loading = false;
@@ -394,24 +377,10 @@ impl App {
                 self.prepare_settings();
             }
             Location::RecycleBin | Location::Archive(..) => {
-                let view = pane.tab().view;
-                let s = &self.settings;
-                let thumbs = if view == 2 { ThumbWant::Thumbnails } else if s.system_icons { ThumbWant::SmallIcons } else { ThumbWant::None };
-                let (se, si, sh) = (s.show_extensions, s.system_icons, s.show_hidden);
-                let (sort, asc, filter) = (pane.tab().sort, pane.tab().asc, pane.tab().filter.clone());
                 let recycle = matches!(loc, Location::RecycleBin);
-                pane.model.set_options(|o| {
-                    o.system_icons = si;
-                    o.root = None;
-                    o.search_mode = recycle;
-                    o.filter = filter;
-                    o.show_extensions = se;
-                    o.show_hidden = sh || recycle;
-                    o.thumbs = if recycle { ThumbWant::None } else { thumbs };
-                    o.sort = SortCol::from_i32(sort);
-                    o.asc = asc;
-                    o.folders_first = true;
-                });
+                self.load_look(p);
+                self.apply_look(p);
+                let pane = &mut self.panes[p];
                 pane.model.clear();
                 pane.listed = None;
                 pane.loading = true;
@@ -462,14 +431,15 @@ impl App {
 
     pub fn on_list_event(&mut self, ev: ListEvent) {
         let (id, p) = match &ev {
-            ListEvent::Batch { id, .. } | ListEvent::Error { id, .. } => (*id, (*id & 1) as usize),
+            ListEvent::Batch { id, .. } | ListEvent::Error { id, .. } => (*id, (*id & 3) as usize),
         };
         if self.panes[p].req_id != id {
             return; // stale
         }
         let path = self.panes[p].tab().folder().map(Path::to_path_buf);
         match ev {
-            ListEvent::Batch { entries, done, .. } => {
+            ListEvent::Batch { mut entries, done, .. } => {
+                self.decorate(&mut entries);
                 let pane = &mut self.panes[p];
                 if let Some(buf) = pane.refresh_buffer.as_mut() {
                     // Refresh: keep showing the old rows until the listing is complete.
@@ -477,7 +447,19 @@ impl App {
                     if !done {
                         return;
                     }
-                    let all = pane.refresh_buffer.take().unwrap_or_default();
+                    let mut all = pane.refresh_buffer.take().unwrap_or_default();
+                    // What was read from the files before is still right
+                    // unless they changed; matches in subfolders stay.
+                    let old: std::collections::HashMap<PathBuf, cairn::fs::entry::Entry> = pane.model.entries_snapshot().into_iter().filter(|e| e.git != 0 || !e.details.is_empty() || e.dir_size.is_some()).map(|e| (e.path.clone(), e)).collect();
+                    for e in &mut all {
+                        if let Some(o) = old.get(&e.path) {
+                            (e.git, e.dir_size) = (o.git, o.dir_size);
+                            if o.modified == e.modified {
+                                e.details = o.details.clone();
+                            }
+                        }
+                    }
+                    all.extend(pane.deep.results.iter().cloned());
                     let select = std::mem::take(&mut pane.pending_select);
                     pane.model.set_entries(all, &select);
                     if !select.is_empty() {
@@ -501,15 +483,15 @@ impl App {
                 if done {
                     pane.loading = false;
                     pane.listed = path.clone();
-                    if pane.model.total_entries() == 0 {
-                        pane.message = "This folder is empty".into();
-                    } else if pane.model.visible_count() == 0 {
-                        pane.message = if pane.tab().filter.is_empty() { "Only hidden items — press Ctrl+H to show them".into() } else { "No matches".into() };
-                    } else {
-                        pane.message.clear();
-                    }
+                    pane.message = if pane.model.total_entries() == 0 { "This folder is empty".into() } else { String::new() };
+                    self.after_filter(p);
                 }
                 self.sync_pane(p);
+                if done {
+                    self.rename_new_item(p);
+                    self.start_details(p);
+                    self.start_git(p);
+                }
                 if done && p == self.active {
                     self.schedule_preview();
                     self.start_folder_sizes(p);
@@ -530,11 +512,11 @@ impl App {
     // ---- tabs -------------------------------------------------------------------
 
     pub fn new_tab(&mut self, p: usize, loc: Location) {
-        let p = if p == 1 && !self.split { 0 } else { p };
+        let p = if p > 1 || (p == 1 && !self.split) { 0 } else { p };
         self.activate_pane(p);
-        let view = self.settings.default_view;
+        let look = self.settings.default_look.clone();
         let pane = &mut self.panes[p];
-        pane.tabs.push(Tab::new(loc, view));
+        pane.tabs.push(Tab::new(loc, look));
         pane.active = pane.tabs.len() - 1;
         pane.listed = None;
         self.load_location(p);
@@ -571,7 +553,7 @@ impl App {
                 self.toggle_split();
                 return;
             }
-            pane.tabs[0] = Tab::new(Location::Home, self.settings.default_view);
+            pane.tabs[0] = Tab::new(Location::Home, self.settings.default_look.clone());
             pane.listed = None;
             self.load_location(p);
             return;
@@ -597,7 +579,7 @@ impl App {
             // The right pane starts where the left pane is.
             let loc = self.panes[0].tab().location().clone();
             if self.panes[1].tabs.len() == 1 && self.panes[1].tab().location() == &Location::Home {
-                self.panes[1].tabs[0] = Tab::new(loc, self.settings.default_view);
+                self.panes[1].tabs[0] = Tab::new(loc, self.settings.default_look.clone());
             }
             self.panes[1].listed = None;
             self.load_location(1);
@@ -639,6 +621,16 @@ impl App {
     }
 
     // ---- address bar ---------------------------------------------------------------
+
+    /// Leaves the address bar's typing mode (it shows the path again).
+    pub fn end_address_edit(&self) {
+        let ui = self.ui();
+        let f = ui.global::<FocusRequest>();
+        if f.get_field_active() {
+            f.set_leave_token(f.get_leave_token() + 1);
+        }
+        ui.global::<PaneData>().set_completion_pane(-1);
+    }
 
     pub fn address_submitted(&mut self, p: usize, text: &str) {
         let cwd = self.panes[p].tab().location().path().map(Path::to_path_buf);
@@ -729,10 +721,22 @@ impl App {
     pub fn refresh_home(&mut self) {
         let ui = self.ui();
         let h = ui.global::<HomeData>();
-        let quick: Vec<PlaceItem> = self
-            .db
-            .bookmarks()
+        // Typed in the filter box while Home is shown.
+        let needle = self.panes.iter().take(2).find(|p| matches!(p.tab().location(), Location::Home)).map(|p| p.tab().filter.trim().to_lowercase()).unwrap_or_default();
+        let hit = |s: &str| needle.is_empty() || s.to_lowercase().contains(&needle);
+        let last_used: std::collections::HashMap<PathBuf, SystemTime> = self.db.recent(200, None).into_iter().map(|r| (r.path, r.last_used)).collect();
+        let order = self.settings.home_sort;
+        let used = |p: &Path| std::cmp::Reverse(last_used.get(p).copied());
+        let mut marks = self.db.bookmarks();
+        match order {
+            1 | 3 => marks.sort_by(|a, b| cairn::util::natural_cmp(&a.1, &b.1)),
+            2 => marks.sort_by_key(|m| used(&m.0)),
+            _ => {}
+        }
+        h.set_quick_all(vec_model(marks.iter().map(|(path, label)| PlaceItem { label: label.into(), path: path.to_string_lossy().to_string().into(), kind: Self::place_kind(path), detail: SharedString::default(), usage: -1.0, warn: false }).collect()));
+        let quick: Vec<PlaceItem> = marks
             .into_iter()
+            .filter(|m| hit(&m.1))
             .map(|(path, label)| PlaceItem {
                 label: label.into(),
                 detail: path.to_string_lossy().to_string().into(),
@@ -744,14 +748,23 @@ impl App {
             .collect();
         h.set_quick(vec_model(quick));
         let now = SystemTime::now();
-        let recent: Vec<RecentItem> = self
+        let mut recent = self
             .db
             .recent(40, None)
             .into_iter()
             // Network paths are kept without checking: a disconnected share
             // would freeze the window while Windows times out.
-            .filter(|r| !shell::is_quick_path(&r.path) || r.path.exists())
+            .filter(|r| hit(&display_name(&r.path)) && (!shell::is_quick_path(&r.path) || r.path.exists()))
             .take(12)
+            .collect::<Vec<_>>();
+        match order {
+            1 => recent.sort_by(|a, b| cairn::util::natural_cmp(&display_name(&a.path), &display_name(&b.path))),
+            3 => recent.sort_by_key(|r| (!r.is_dir, cairn::fs::entry::kind_label(&display_name(&r.path)))),
+            4 => recent.sort_by_key(|r| std::cmp::Reverse(if shell::is_quick_path(&r.path) { std::fs::metadata(&r.path).map(|m| if m.is_dir() { 0 } else { m.len() }).unwrap_or(0) } else { 0 })),
+            _ => {}
+        }
+        let recent: Vec<RecentItem> = recent
+            .into_iter()
             .map(|r| RecentItem {
                 name: display_name(&r.path).into(),
                 folder: r.path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default().into(),
@@ -766,12 +779,16 @@ impl App {
             .db
             .workspaces()
             .into_iter()
+            .filter(|w| hit(&w.name))
             .map(|w| {
                 let tabs = w.data.lines().filter(|l| l.starts_with("tab|")).count();
                 WorkspaceInfo { name: w.name.into(), detail: format!("{} · saved {}", plural(tabs as u64, "tab", "tabs"), cairn::util::format_relative(w.updated, now)).into() }
             })
             .collect();
         h.set_workspaces(vec_model(ws));
+        self.show_drives();
+        let saved: Vec<WorkspaceInfo> = self.db.saved_searches().into_iter().map(|(name, data)| WorkspaceInfo { detail: super::tools::describe_search(&data).into(), name: name.into() }).collect();
+        h.set_searches(vec_model(saved));
         let hour = cairn::util::to_local(now).map(|l| l.hour).unwrap_or(12);
         let hello = if hour < 12 { "Good morning" } else if hour < 18 { "Good afternoon" } else { "Good evening" };
         let name = ui.global::<Prefs>().get_user_name();
@@ -779,9 +796,27 @@ impl App {
     }
 
     pub fn set_drives(&mut self, drives: Vec<shell::DriveInfo>) {
+        self.drives = drives;
+        self.show_drives();
+        for p in 0..2 {
+            if matches!(self.panes[p].tab().location(), Location::Home) {
+                self.sync_pane(p);
+            }
+        }
+    }
+
+    fn show_drives(&mut self) {
         let ui = self.ui();
+        let needle = self.panes.iter().take(2).find(|p| matches!(p.tab().location(), Location::Home)).map(|p| p.tab().filter.trim().to_lowercase()).unwrap_or_default();
+        let mut drives: Vec<&shell::DriveInfo> = self.drives.iter().collect();
+        match self.settings.home_sort {
+            1 => drives.sort_by_key(|d| d.display_name().to_lowercase()),
+            3 => drives.sort_by_key(|d| d.kind as i32),
+            4 => drives.sort_by_key(|d| std::cmp::Reverse(d.total)),
+            _ => {}
+        }
         let items: Vec<PlaceItem> = drives
-            .iter()
+            .into_iter()
             .map(|d| {
                 let usage = d.used_fraction();
                 PlaceItem {
@@ -799,13 +834,9 @@ impl App {
                 }
             })
             .collect();
-        ui.global::<HomeData>().set_drives(vec_model(items));
-        self.drives = drives;
-        for p in 0..2 {
-            if matches!(self.panes[p].tab().location(), Location::Home) {
-                self.sync_pane(p);
-            }
-        }
+        let h = ui.global::<HomeData>();
+        h.set_drives_found(vec_model(items.iter().filter(|d| needle.is_empty() || d.label.to_lowercase().contains(&needle)).cloned().collect()));
+        h.set_drives(vec_model(items));
     }
 
     pub fn open_recent(&mut self, path: &Path) {
@@ -833,13 +864,14 @@ impl App {
 
     pub fn encode_layout(&self) -> String {
         let mut out = format!("split|{}|{}\n", self.split as u8, self.active);
-        for (pi, pane) in self.panes.iter().enumerate() {
+        for (pi, pane) in self.panes.iter().enumerate().take(2) {
             if pi == 1 && !self.split {
                 continue;
             }
             out.push_str(&format!("pane|{}|{}\n", pi, pane.active));
             for t in &pane.tabs {
-                out.push_str(&format!("tab|{}|{}|{}|{}|{}\n", pi, t.view, t.sort, t.asc as u8, t.location().encode()));
+                let (c, asc) = t.look.sort[0];
+                out.push_str(&format!("tab|{}|{}|{}|{}|{}\n", pi, t.look.view, c as i32, asc as u8, t.location().encode()));
             }
         }
         out
@@ -875,9 +907,8 @@ impl App {
                             continue;
                         }
                     }
-                    let mut t = Tab::new(loc, view.parse().unwrap_or(0));
-                    t.sort = sort.parse().unwrap_or(0);
-                    t.asc = *asc != "0";
+                    let order = format!("{sort}{}", if *asc == "0" { '-' } else { '+' });
+                    let t = Tab::new(loc, ListLook { view: view.parse().unwrap_or(0), sort: ListLook::parse_sort(&order), group: None });
                     tabs[p].push(t);
                 }
                 _ => {}
@@ -945,13 +976,6 @@ impl App {
         self.db.set("layout.split", &l.get_split_ratio().to_string());
         self.db.set_bool("layout.sidebar-visible", l.get_sidebar_visible());
         self.db.set_bool("layout.preview-visible", l.get_preview_visible());
-        self.db.set_bool("layout.show-created", l.get_show_created());
-        self.db.set("layout.col-name", &l.get_col_name().to_string());
-        self.db.set("layout.col-modified", &l.get_col_modified().to_string());
-        self.db.set("layout.col-type", &l.get_col_type().to_string());
-        self.db.set("layout.col-size", &l.get_col_size().to_string());
-        self.db.set("layout.col-created", &l.get_col_created().to_string());
-        self.db.set("layout.col-folder", &l.get_col_folder().to_string());
         let p = self.active;
         self.save_folder_view(p);
         if l.get_preview_visible() {
@@ -959,104 +983,25 @@ impl App {
         }
     }
 
-    // ---- list view controls ------------------------------------------------------
-
-    pub fn sort_by(&mut self, p: usize, col: i32) {
-        let tab = self.panes[p].tab_mut();
-        if tab.sort == col {
-            tab.asc = !tab.asc;
-        } else {
-            tab.sort = col;
-            // Dates and sizes are most useful newest/largest first.
-            tab.asc = !matches!(col, 1 | 3 | 4);
-        }
-        let (sort, asc) = (tab.sort, tab.asc);
-        self.panes[p].model.set_options(|o| {
-            o.sort = SortCol::from_i32(sort);
-            o.asc = asc;
-        });
-        self.save_folder_view(p);
-        self.sync_pane(p);
-    }
-
-    /// Remembers view mode, sort order and column widths for the folder the
-    /// pane is showing.
-    pub fn save_folder_view(&mut self, p: usize) {
-        let Some(folder) = self.panes[p].current_folder() else { return };
-        let tab = self.panes[p].tab();
-        let ui = self.ui();
-        let l = ui.global::<LayoutData>();
-        let v = cairn::db::FolderView {
-            view: tab.view,
-            sort: tab.sort,
-            asc: tab.asc,
-            widths: vec![l.get_col_name(), l.get_col_modified(), l.get_col_type(), l.get_col_size(), l.get_col_created(), l.get_col_folder()],
-        };
-        self.db.set_folder_view(&folder, &v);
-    }
-
-    pub fn set_view(&mut self, p: usize, view: i32) {
-        self.panes[p].tab_mut().view = view;
-        let thumbs = if view == 2 { ThumbWant::Thumbnails } else if self.settings.system_icons { ThumbWant::SmallIcons } else { ThumbWant::None };
-        self.panes[p].model.set_options(|o| o.thumbs = thumbs);
-        self.save_folder_view(p);
-        self.sync_pane(p);
-    }
-
-    /// Ctrl+wheel, Ctrl+= and Ctrl+-: icon size in the grid view.
-    pub fn step_icon_size(&mut self, dir: i32) {
-        const SIZES: [f32; 6] = [40.0, 56.0, 72.0, 96.0, 128.0, 176.0];
-        let p = self.active;
-        if self.panes[p].tab().view != 2 {
-            if dir > 0 {
-                self.set_view(p, 2);
-            }
-            return;
-        }
-        let ui = self.ui();
-        let l = ui.global::<LayoutData>();
-        let cur = l.get_grid_icon();
-        let next = if dir > 0 { SIZES.iter().copied().find(|&s| s > cur + 1.0) } else { SIZES.iter().rev().copied().find(|&s| s < cur - 1.0) };
-        if let Some(n) = next {
-            l.set_grid_icon(n);
-            self.db.set("layout.grid-icon", &n.to_string());
-        }
-    }
-
-    pub fn filter_changed(&mut self, p: usize, text: &str) {
-        self.panes[p].tab_mut().filter = text.to_string();
-        let t = text.to_string();
-        self.panes[p].model.set_options(|o| o.filter = t);
-        let pane = &mut self.panes[p];
-        if pane.model.total_entries() > 0 {
-            pane.message = if pane.model.visible_count() == 0 { "No matches".into() } else { String::new() };
-        }
-        self.sync_pane(p);
-    }
-
     pub fn reapply_view_options(&mut self) {
-        let s = &self.settings;
-        let (sh, se, ff, si) = (s.show_hidden, s.show_extensions, s.folders_first, s.system_icons);
-        for p in 0..2 {
-            let view = self.panes[p].tab().view;
-            let thumbs = if view == 2 { ThumbWant::Thumbnails } else if si { ThumbWant::SmallIcons } else { ThumbWant::None };
-            self.panes[p].model.set_options(|o| {
-                o.show_hidden = sh;
-                o.show_extensions = se;
-                o.folders_first = ff;
-                o.system_icons = si;
-                o.thumbs = thumbs;
-            });
+        for p in 0..self.panes.len() {
+            self.apply_look(p);
+            // Hidden files count for the filter in subfolders too.
+            if self.panes[p].deep.active || self.panes[p].deep.running {
+                self.stop_deep(p);
+                self.start_deep(p);
+            }
+            self.after_filter(p);
         }
         self.sync_all();
     }
 
     pub fn pane_index_for_folder(&self, path: &Path) -> Vec<usize> {
-        (0..2).filter(|&p| (p == 0 || self.split) && self.panes[p].tab().folder().is_some_and(|f| paths::eq_ignore_case(f, path))).collect()
+        (0..3).filter(|&p| (p != 1 || self.split) && self.panes[p].tab().folder().is_some_and(|f| paths::eq_ignore_case(f, path))).collect()
     }
 
     pub fn refresh_folders(&mut self, folders: &[PathBuf]) {
-        for p in 0..2 {
+        for p in 0..3 {
             if p == 1 && !self.split {
                 continue;
             }
@@ -1078,14 +1023,14 @@ pub fn archive_virtual_path(zip: &Path, inner: &str) -> PathBuf {
     p
 }
 
-/// If `path` points inside a ZIP file (e.g. C:\\x.zip\\docs), the archive
+/// If `path` points inside an archive (e.g. C:\\x.zip\\docs), the archive
 /// location for it.
 pub fn archive_location(path: &Path) -> Option<Location> {
     let mut cur = path.to_path_buf();
     let mut rest: Vec<String> = Vec::new();
     loop {
         if cur.is_file() {
-            if !cairn::fs::zip::is_zip(&cur) {
+            if !cairn::fs::archive::opens_as_folder(&cur) {
                 return None;
             }
             rest.reverse();
@@ -1096,24 +1041,6 @@ pub fn archive_location(path: &Path) -> Option<Location> {
         rest.push(name);
         if !cur.pop() {
             return None;
-        }
-    }
-}
-
-/// Sets the details-view column widths (from a per-folder view record).
-pub fn apply_widths(ui: &AppWindow, w: &[f32]) {
-    let l = ui.global::<LayoutData>();
-    let setters: [fn(&LayoutData, f32); 6] = [
-        |l, v| l.set_col_name(v),
-        |l, v| l.set_col_modified(v),
-        |l, v| l.set_col_type(v),
-        |l, v| l.set_col_size(v),
-        |l, v| l.set_col_created(v),
-        |l, v| l.set_col_folder(v),
-    ];
-    for (set, &v) in setters.iter().zip(w) {
-        if v >= 40.0 {
-            set(&l, v);
         }
     }
 }

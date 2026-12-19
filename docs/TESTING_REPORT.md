@@ -2,20 +2,36 @@
 
 _Machine: Windows 11 Enterprise (build 26300), 8 logical CPUs, 16 GB RAM, NVMe SSD, display scaling 150 %. Toolchain: Rust 1.100.1 (MSVC), Slint 1.19.1. All builds used two parallel jobs._
 
-## 1. Summary (v0.3.1)
+## 1. Summary (v0.4.0)
 
 | Suite | Command | Result |
 | --- | --- | --- |
-| Engine unit tests (Windows) | `cargo test -j 2 --lib` | **135 passed**, 0 failed, 3 ignored (clipboard; Office copies; timing on a real drive index) |
-| UI-controller unit tests | `cargo test -j 2 --bin cairn` | **12 passed**, 0 failed |
-| End-to-end self-test (Windows, debug) | `cairn --self-test` | **36 / 36** |
-| End-to-end self-test (Windows, release) | `dist\cairn.exe --self-test` | **36 / 36** |
-| End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from `dist\cairn-0.3.1-linux-x86_64.tar.gz` | **36 / 36**; `install.sh` and `--remove` tried in a temporary home folder |
-| Engine unit tests (macOS, Linux) | `cargo test --lib` on GitHub's machines | **111 passed**, 0 failed, 2 ignored (tests of Windows features are left out) |
-| End-to-end self-test (macOS, Apple silicon) | `cairn --self-test` on GitHub's Mac | **36 / 36**; not yet used by hand on a Mac |
-| Installer unit tests | `cargo test --release -p cairn-setup` | **3 passed** |
-| Installer | dry run, then a real uninstall of v0.2.0 and install of v0.3.0; the same steps for v0.3.0 to v0.3.1 | done on the owner's PC; settings kept; Apps & features, Start menu shortcut (Ctrl+Alt+E) and "Open in Cairn" checked |
-| Whole-drive index | elevated run on C: | **2,375,722 items** indexed after the owner approved the Windows prompt. The first storage format took about 2 minutes and 788 MB; the final one, run again for real: **2,378,951 items, 145 MB** |
+| Engine unit tests (Windows) | `cargo test -j 2 --lib` | **170 passed**, 0 failed, 2 ignored (clipboard with files; copies through Office) |
+| UI-controller unit tests | `cargo test -j 2 --bin cairn` | **17 passed**, 0 failed |
+| Installer unit tests | `cargo test -p cairn-setup` | **3 passed** |
+| End-to-end self-test (Windows, debug and release) | `cairn --self-test` | **67 / 67** |
+| End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from the Linux package | **67 / 67**; `install.sh` and `--remove` tried in a temporary home folder |
+| Windows, Linux and macOS (Apple silicon) | `.github/workflows/build.yml` on GitHub's machines | see the [workflow runs](https://github.com/emmynshuti1/cairn/actions) for this version |
+| Installer | uninstall of v0.3.1 and install of v0.4.0 | on the owner's PC |
+
+### What was checked for each v0.4.0 change
+
+| Change | How |
+| --- | --- |
+| View and Sort on every page | Self-test on Home; snapshots of Home, Settings and folders |
+| Address bar | Self-test: typing on Home, a click inside keeps it, a click elsewhere ends it |
+| Properties | Self-test changes a name and a date and reads them back from the disk; unit tests for attributes, dates, download marks and checksums |
+| File window | Self-test saves with a typed name, the chosen type's ending is added; snapshots of open and save |
+| Columns | Self-test sorts by two columns; unit tests for every column's order, groups and stored layout; snapshots of the column menu and of groups |
+| New file | Self-test creates a Python file through the window; unit tests open the new Word, Excel, PowerPoint and ZIP files again |
+| Filter with subfolders | Self-test finds a file that exists only two folders down, and loses it when the filter is cleared |
+| Archives | Unit tests create, list, change and unpack every format, with and without passwords, and exchange files with the system's `tar` in both directions. Self-test makes a protected 7z and opens it with its password |
+| Index | Unit tests on temporary folders, with the real change journal of drive C: new, renamed, changed and deleted files. **Not** repeated on a whole drive since the new format |
+| Charts, SmartArt, equations, turned text, page sizes | Ten kinds of charts in two sizes; equations, SmartArt, turned table text and a landscape section made with Word; a turned box and upward text made with PowerPoint; looked at page by page |
+| Old formats | Files saved by Word, Excel and PowerPoint in their 97–2003 formats; 120 damaged copies of them are refused or read in part, without a crash |
+| Large sheets | Unit test with 30,000 rows read in pieces |
+| Terminal mouse | Unit test of every mode against xterm's sequences. **Not** tried by hand in a full-screen program |
+| Tidy up, compare, shelf, notes, tags | Self-test for each, including undo of tidying |
 
 ### What was checked for each v0.3.0 change
 

@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use cosmic_text::{Align as CtAlign, Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap};
 
-use super::scene::{Fill, Glyph, Item, Line, Page, Picture, Rgb};
+use super::scene::{Fill, Glyph, GlyphStyle, Item, Line, Page, Picture, Rgb};
 
 /// Replaced by the page number / page count in headers and footers.
 pub const PAGE_FIELD: char = '\u{E000}';
 pub const PAGES_FIELD: char = '\u{E001}';
 
-pub const MAX_PAGES: usize = 400;
+pub const MAX_PAGES: usize = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Align {
@@ -45,11 +45,25 @@ impl Default for CharStyle {
     }
 }
 
+/// Something already laid out: an equation, a chart or a diagram. Its items
+/// start at 0, 0; `up` and `down` are its reach from the line's baseline.
+#[derive(Clone, Default)]
+pub struct Drawing {
+    pub items: Vec<Item>,
+    pub w: f32,
+    pub up: f32,
+    pub down: f32,
+}
+
 #[derive(Clone)]
 pub enum Inline {
     Text(String, CharStyle),
     /// Picture with its size in points.
     Image(Arc<Picture>, f32, f32),
+    /// Stands in the line like a word (equations). The text is what a search finds.
+    Word(Rc<Drawing>, CharStyle),
+    /// Has lines of its own, like a picture (charts, diagrams).
+    Figure(Rc<Drawing>),
     PageBreak,
 }
 
@@ -122,6 +136,8 @@ pub struct Cell {
     pub borders: [Option<(Rgb, f32)>; 4],
     /// 0 top, 1 middle, 2 bottom
     pub valign: u8,
+    /// Text turned clockwise by 90 or 270 degrees.
+    pub turn: f32,
 }
 
 #[derive(Clone, Default)]
@@ -145,6 +161,8 @@ pub enum Block {
     Para(Para),
     Table(Table),
     PageBreak,
+    /// End of the numbered section; the reader splits the document there.
+    Section(usize),
 }
 
 #[derive(Clone)]
@@ -171,6 +189,10 @@ pub struct FlowDoc {
     pub footer: Vec<Block>,
     /// Header and footer are left off the first page.
     pub title_page: bool,
+    /// Number of the first page, if it doesn't just go on counting.
+    pub first_number: Option<usize>,
+    /// What comes after this section, with its own page size and headers.
+    pub sections: Vec<FlowDoc>,
 }
 
 /// A piece of laid-out content that moves as one: a line, picture or row.
@@ -230,14 +252,19 @@ fn substitute(fs: &mut FontSystem, name: &str) -> Option<Rc<str>> {
     alternatives.iter().find(|a| has(fs, a)).map(|a| Rc::from(*a))
 }
 
+/// Stands for an equation while a line is laid out.
+const WORD: char = '\u{FFFC}';
+
 pub struct Layouter<'a> {
+    /// The equations in the text being laid out.
+    words: Vec<Rc<Drawing>>,
     pub fs: &'a mut FontSystem,
     font_cache: std::collections::HashMap<Rc<str>, Option<Rc<str>>>,
 }
 
 impl<'a> Layouter<'a> {
     pub fn new(fs: &'a mut FontSystem) -> Layouter<'a> {
-        Layouter { fs, font_cache: Default::default() }
+        Layouter { fs, words: vec![], font_cache: Default::default() }
     }
 
     fn resolve_font(&mut self, st: &mut CharStyle) {
@@ -273,13 +300,38 @@ impl<'a> Layouter<'a> {
             Align::Justify => Some(CtAlign::Justified),
         };
         let default = attrs(&base, line);
-        buf.set_rich_text(spans.iter().enumerate().map(|(i, (t, s))| (t.as_str(), attrs(s, line).metadata(i))), &default, Shaping::Advanced, ct);
-        buf.shape_until_scroll(self.fs, false);
+        // Equations take the room of one character, stretched to their width.
+        let words = std::mem::take(&mut self.words);
+        let mut stretch = vec![0.0f32; words.len()];
+        let word_of: Vec<Option<usize>> = {
+            let mut n = 0;
+            spans.iter().map(|(t, _)| (t.starts_with(WORD) && n < words.len()).then(|| { n += 1; n - 1 })).collect()
+        };
+        for pass in 0..2 {
+            let rich = spans.iter().enumerate().map(|(i, (t, s))| {
+                let a = attrs(s, line).metadata(i);
+                let Some(k) = word_of[i] else { return (t.as_str(), a) };
+                let (size, d) = (s.size.max(1.0), &words[k]);
+                let lh = (2.0 * d.up - 0.7 * size).max(2.0 * d.down + 0.7 * size).max(size * 1.2);
+                (t.as_str(), a.metrics(Metrics::new(size, lh)).letter_spacing(stretch[k]))
+            });
+            buf.set_rich_text(rich, &default, Shaping::Advanced, ct);
+            buf.shape_until_scroll(self.fs, false);
+            if words.is_empty() || pass == 1 {
+                break;
+            }
+            for g in buf.layout_runs().flat_map(|r| r.glyphs.iter()) {
+                if let Some(k) = word_of.get(g.metadata).copied().flatten() {
+                    stretch[k] = (words[k].w - g.w) / spans[g.metadata].1.size.max(1.0);
+                }
+            }
+        }
         let mut out = Vec::new();
         let mut total = 0.0f32;
         for run in buf.layout_runs() {
             let mut items = Vec::new();
             let mut glyphs = Vec::with_capacity(run.glyphs.len());
+            let mut styles: Vec<GlyphStyle> = Vec::new();
             let height = run.line_height;
             // The shaper centres the baseline itself.
             let baseline = run.line_y - run.line_top;
@@ -291,7 +343,13 @@ impl<'a> Layouter<'a> {
                 while j < run.glyphs.len() && run.glyphs[j].metadata == meta {
                     j += 1;
                 }
-                if let Some((_, st)) = spans.get(meta) {
+                if let Some(k) = word_of.get(meta).copied().flatten() {
+                    let (x, y) = (run.glyphs[i].x, baseline - words[k].up);
+                    items.extend(words[k].items.iter().cloned().map(|mut it| {
+                        it.shift(x, y);
+                        it
+                    }));
+                } else if let Some((_, st)) = spans.get(meta) {
                     let x0 = run.glyphs[i..j].iter().map(|g| g.x).fold(f32::MAX, f32::min);
                     let x1 = run.glyphs[i..j].iter().map(|g| g.x + g.w).fold(f32::MIN, f32::max);
                     if let Some(h) = st.highlight {
@@ -309,24 +367,21 @@ impl<'a> Layouter<'a> {
                         _ => 0.0,
                     };
                     for g in &run.glyphs[i..j] {
-                        glyphs.push(Glyph {
-                            font: g.font_id,
-                            id: g.glyph_id,
-                            size: g.font_size,
-                            weight: g.font_weight.0,
-                            flags: g.cache_key_flags,
-                            dx: g.x + g.font_size * g.x_offset,
-                            dy: g.y - g.font_size * g.y_offset + lift,
-                            x: g.x,
-                            w: g.w,
-                            start: g.start as u32,
-                            color: st.color,
-                        });
+                        let gs = GlyphStyle { font: g.font_id, size: g.font_size, weight: g.font_weight.0, flags: g.cache_key_flags, dy: g.y - g.font_size * g.y_offset + lift, color: st.color };
+                        // Nearly always the style of the glyph before.
+                        let style = match styles.iter().rposition(|s| *s == gs) {
+                            Some(i) => i,
+                            None => {
+                                styles.push(gs);
+                                styles.len() - 1
+                            }
+                        };
+                        glyphs.push(Glyph { id: g.glyph_id, style: style.min(u16::MAX as usize) as u16, dx: g.x + g.font_size * g.x_offset, x: g.x, w: g.w, start: g.start as u32 });
                     }
                 }
                 i = j;
             }
-            items.push(Item::Text(Line { text: run.text.to_string(), glyphs, x: 0.0, top: 0.0, height, baseline }));
+            items.push(Item::Text(Line { text: run.text.to_string(), styles, glyphs, x: 0.0, top: 0.0, height, baseline }));
             out.push((height, items));
             total += height;
         }
@@ -351,19 +406,47 @@ impl<'a> Layouter<'a> {
         let avail = (width - left - p.right.max(0.0)).max(20.0);
         let start = out.len();
         let mut spans: Vec<(String, CharStyle)> = Vec::new();
+        let mut words: Vec<Rc<Drawing>> = Vec::new();
         let mut break_next = p.page_break;
         let mut first_line = true;
         // Pictures sit on their own lines between stretches of text.
         for inl in &p.inlines {
             match inl {
                 Inline::Text(t, s) => spans.push((t.clone(), s.clone())),
+                Inline::Word(d, s) => {
+                    words.push(d.clone());
+                    spans.push((WORD.to_string(), CharStyle { underline: false, strike: false, highlight: None, vert: 0, ..s.clone() }));
+                }
+                Inline::Figure(d) => {
+                    if spans.iter().any(|(t, _)| !t.trim().is_empty()) {
+                        self.para_lines(p, &mut spans, &mut words, left, avail, width, &mut first_line, &mut break_next, out);
+                    }
+                    spans.clear();
+                    let k = (avail / d.w.max(1.0)).min(1.0);
+                    let (w, h) = (d.w * k, (d.up + d.down) * k);
+                    let x = left
+                        + match p.align {
+                            Align::Center => (avail - w) / 2.0,
+                            Align::Right => avail - w,
+                            _ => 0.0,
+                        };
+                    let mut items = d.items.clone();
+                    for i in &mut items {
+                        if k < 1.0 {
+                            i.scale(k);
+                        }
+                        i.shift(x, 0.0);
+                    }
+                    out.push(Frag { h, items, keep_next: false, gap: 0.0, break_before: std::mem::take(&mut break_next) });
+                    first_line = false;
+                }
                 Inline::PageBreak => {
-                    self.para_lines(p, &mut spans, left, avail, width, &mut first_line, &mut break_next, out);
+                    self.para_lines(p, &mut spans, &mut words, left, avail, width, &mut first_line, &mut break_next, out);
                     break_next = true;
                 }
                 Inline::Image(img, w, h) => {
                     if spans.iter().any(|(t, _)| !t.trim().is_empty()) {
-                        self.para_lines(p, &mut spans, left, avail, width, &mut first_line, &mut break_next, out);
+                        self.para_lines(p, &mut spans, &mut words, left, avail, width, &mut first_line, &mut break_next, out);
                     }
                     spans.clear();
                     let k = (avail / w).min(1.0);
@@ -391,7 +474,7 @@ impl<'a> Layouter<'a> {
             }
         }
         if !spans.is_empty() || out.len() == start {
-            self.para_lines(p, &mut spans, left, avail, width, &mut first_line, &mut break_next, out);
+            self.para_lines(p, &mut spans, &mut words, left, avail, width, &mut first_line, &mut break_next, out);
         } else if break_next {
             out.push(Frag { h: 0.0, items: vec![], keep_next: false, gap: 0.0, break_before: true });
         }
@@ -419,7 +502,7 @@ impl<'a> Layouter<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn para_lines(&mut self, p: &Para, spans: &mut Vec<(String, CharStyle)>, left: f32, avail: f32, width: f32, first_line: &mut bool, break_next: &mut bool, out: &mut Vec<Frag>) {
+    fn para_lines(&mut self, p: &Para, spans: &mut Vec<(String, CharStyle)>, words: &mut Vec<Rc<Drawing>>, left: f32, avail: f32, width: f32, first_line: &mut bool, break_next: &mut bool, out: &mut Vec<Frag>) {
         let mut spans = std::mem::take(spans);
         if spans.is_empty() {
             // An empty paragraph still takes a line.
@@ -461,6 +544,7 @@ impl<'a> Layouter<'a> {
             spans.insert(0, ("\u{00A0}".repeat(n), st));
         }
         let hang = if p.marker.is_none() && p.first < -0.5 { -p.first } else { 0.0 };
+        self.words = std::mem::take(words);
         let (lines, _) = self.text(&spans, avail, p.align, p.line, true);
         for (h, mut items) in lines {
             let dx = if *first_line && hang > 0.0 { left - hang } else { left };
@@ -529,7 +613,29 @@ impl<'a> Layouter<'a> {
                 let x: f32 = cols[..c].iter().sum();
                 let w: f32 = cols[c..(c + span).min(n)].iter().sum();
                 let mut frags = Vec::new();
-                if !cell.merged {
+                if !cell.merged && cell.turn != 0.0 {
+                    // Text running up or down: laid out along the cell's height.
+                    self.blocks(&cell.blocks, 4000.0, &mut frags);
+                    let natural = frags.iter().flat_map(|f| &f.items).map(|i| if let Item::Text(l) = i { l.glyphs.iter().map(|g| g.w).sum() } else { 0.0 }).fold(0.0, f32::max) + 2.0;
+                    let long = if row.min_height > 20.0 { row.min_height - 2.0 * py } else { natural.min(260.0) };
+                    frags.clear();
+                    self.blocks(&cell.blocks, long, &mut frags);
+                    let mut y = 0.0;
+                    let mut items = Vec::new();
+                    for f in frags.drain(..) {
+                        y += f.gap;
+                        for mut i in f.items {
+                            i.shift(0.0, y);
+                            items.push(i);
+                        }
+                        y += f.h;
+                    }
+                    let room = w - 2.0 * px;
+                    // Centred across the cell; the middle stays where it is when turned.
+                    let (cx, cy) = (room / 2.0, long / 2.0);
+                    items.iter_mut().for_each(|i| i.shift(cx - long / 2.0, cy - y / 2.0));
+                    frags.push(Frag { h: long, items: vec![Item::Turned { items, angle: cell.turn, cx, cy }], keep_next: false, gap: 0.0, break_before: false });
+                } else if !cell.merged {
                     self.blocks(&cell.blocks, (w - 2.0 * px).max(8.0), &mut frags);
                 }
                 let h: f32 = frags.iter().map(|f| f.h + f.gap).sum::<f32>() + 2.0 * py;
@@ -585,6 +691,7 @@ impl<'a> Layouter<'a> {
                 Block::Para(p) => self.para(p, width, out),
                 Block::Table(t) => self.table(t, width, out),
                 Block::PageBreak => out.push(Frag { h: 0.0, items: vec![], keep_next: false, gap: 0.0, break_before: true }),
+                Block::Section(_) => {}
             }
         }
     }
@@ -616,7 +723,7 @@ fn replace_fields(blocks: &[Block], page: usize, pages: usize) -> Vec<Block> {
                     }
                 }
                 Block::Table(t) => t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()).for_each(|c| fix(&mut c.blocks, page, pages)),
-                Block::PageBreak => {}
+                Block::PageBreak | Block::Section(_) => {}
             }
         }
     }
@@ -624,30 +731,74 @@ fn replace_fields(blocks: &[Block], page: usize, pages: usize) -> Vec<Block> {
     v
 }
 
+fn furniture(lay: &mut Layouter, blocks: &[Block], width: f32, page: usize, pages: usize) -> (Vec<Item>, f32) {
+    let mut frags = Vec::new();
+    lay.blocks(&replace_fields(blocks, page, pages), width, &mut frags);
+    let mut y = 0.0;
+    let mut items = Vec::new();
+    for f in frags {
+        y += f.gap;
+        for mut it in f.items {
+            it.shift(0.0, y);
+            items.push(it);
+        }
+        y += f.h;
+    }
+    (items, y)
+}
+
 /// Lays the document out into pages. The flag tells whether it was cut off
 /// at [`MAX_PAGES`].
 pub fn paginate(fs: &mut FontSystem, doc: &FlowDoc) -> (Vec<Page>, bool) {
+    let mut lay = Layouter::new(fs);
+    let mut truncated = false;
+    let mut parts: Vec<(&FlowDoc, Vec<Vec<Item>>)> = Vec::new();
+    let mut count = 0;
+    for part in std::iter::once(doc).chain(&doc.sections) {
+        if truncated || count >= MAX_PAGES {
+            truncated = true;
+            break;
+        }
+        let (pages, cut) = body(&mut lay, part, MAX_PAGES - count);
+        count += pages.len();
+        truncated |= cut;
+        parts.push((part, pages));
+    }
+    let mut result = Vec::with_capacity(count);
+    let mut number = 0;
+    for (part, pages) in parts {
+        let s = &part.setup;
+        let width = (s.width - s.margins[1] - s.margins[3]).max(60.0);
+        if let Some(n) = part.first_number {
+            number = n.saturating_sub(1);
+        }
+        for (i, mut items) in pages.into_iter().enumerate() {
+            number += 1;
+            if !(part.title_page && i == 0) {
+                if !part.header.is_empty() {
+                    let (mut h, _) = furniture(&mut lay, &part.header, width, number, count);
+                    h.iter_mut().for_each(|it| it.shift(s.margins[3], s.header_at));
+                    items.extend(h);
+                }
+                if !part.footer.is_empty() {
+                    let (mut f, fh) = furniture(&mut lay, &part.footer, width, number, count);
+                    f.iter_mut().for_each(|it| it.shift(s.margins[3], s.height - s.footer_at - fh));
+                    items.extend(f);
+                }
+            }
+            result.push(Page { width: s.width, height: s.height, background: Fill::Solid(0xFFFFFF, 1.0), items });
+        }
+    }
+    (result, truncated)
+}
+
+/// The pages of one section, without headers and footers.
+fn body(lay: &mut Layouter, doc: &FlowDoc, max_pages: usize) -> (Vec<Vec<Item>>, bool) {
     let s = &doc.setup;
     let [mt, mr, mb, ml] = s.margins;
     let width = (s.width - ml - mr).max(60.0);
-    let mut lay = Layouter::new(fs);
-    let furniture = |lay: &mut Layouter, blocks: &[Block], page: usize, pages: usize| -> (Vec<Item>, f32) {
-        let mut frags = Vec::new();
-        lay.blocks(&replace_fields(blocks, page, pages), width, &mut frags);
-        let mut y = 0.0;
-        let mut items = Vec::new();
-        for f in frags {
-            y += f.gap;
-            for mut it in f.items {
-                it.shift(0.0, y);
-                items.push(it);
-            }
-            y += f.h;
-        }
-        (items, y)
-    };
     // A tall header or footer pushes the body.
-    let (head_h, foot_h) = (if doc.header.is_empty() { 0.0 } else { furniture(&mut lay, &doc.header, 1, 1).1 }, if doc.footer.is_empty() { 0.0 } else { furniture(&mut lay, &doc.footer, 1, 1).1 });
+    let (head_h, foot_h) = (if doc.header.is_empty() { 0.0 } else { furniture(lay, &doc.header, width, 1, 1).1 }, if doc.footer.is_empty() { 0.0 } else { furniture(lay, &doc.footer, width, 1, 1).1 });
     let top = mt.max(s.header_at + head_h + if head_h > 0.0 { 6.0 } else { 0.0 });
     let bottom = s.height - mb.max(s.footer_at + foot_h + if foot_h > 0.0 { 6.0 } else { 0.0 });
     let room = (bottom - top).max(60.0);
@@ -678,7 +829,7 @@ pub fn paginate(fs: &mut FontSystem, doc: &FlowDoc) -> (Vec<Page>, bool) {
             let empty = pages.last().is_some_and(|p| p.is_empty());
             let gap = if empty && y == 0.0 { f.gap.min(12.0) } else { f.gap };
             if (f.break_before && !empty) || (!empty && y + gap + need.min(room) > room + 0.5) {
-                if pages.len() >= MAX_PAGES {
+                if pages.len() >= max_pages {
                     truncated = true;
                     break 'doc;
                 }
@@ -692,7 +843,7 @@ pub fn paginate(fs: &mut FontSystem, doc: &FlowDoc) -> (Vec<Page>, bool) {
                 let mut offset = y;
                 let mut rest = f.items;
                 let mut h = f.h;
-                while h > 0.0 && pages.len() < MAX_PAGES {
+                while h > 0.0 && pages.len() < max_pages {
                     let space = room - offset;
                     let (mut now, mut later) = (Vec::new(), Vec::new());
                     for it in rest {
@@ -718,27 +869,7 @@ pub fn paginate(fs: &mut FontSystem, doc: &FlowDoc) -> (Vec<Page>, bool) {
             y += f.h;
         }
     }
-    let count = pages.len();
-    let result = pages
-        .into_iter()
-        .enumerate()
-        .map(|(i, mut items)| {
-            if !(doc.title_page && i == 0) {
-                if !doc.header.is_empty() {
-                    let (mut h, _) = furniture(&mut lay, &doc.header, i + 1, count);
-                    h.iter_mut().for_each(|it| it.shift(ml, s.header_at));
-                    items.extend(h);
-                }
-                if !doc.footer.is_empty() {
-                    let (mut f, fh) = furniture(&mut lay, &doc.footer, i + 1, count);
-                    f.iter_mut().for_each(|it| it.shift(ml, s.height - s.footer_at - fh));
-                    items.extend(f);
-                }
-            }
-            Page { width: s.width, height: s.height, background: Fill::Solid(0xFFFFFF, 1.0), items }
-        })
-        .collect();
-    (result, truncated)
+    (pages, truncated)
 }
 
 /// Puts an item of an over-tall row on this page or the next.
@@ -766,7 +897,8 @@ fn split_item(it: Item, space: f32, now: &mut Vec<Item>, later: &mut Vec<Item>) 
                 push_later(it, later);
             }
         }
-        Item::Shape { .. } | Item::Text(_) | Item::Image { .. } | Item::Rect { .. } | Item::Line { .. } => now.push(it),
+        Item::Turned { cy, .. } if cy > space => push_later(it, later),
+        Item::Shape { .. } | Item::Text(_) | Item::Image { .. } | Item::Rect { .. } | Item::Line { .. } | Item::Turned { .. } => now.push(it),
     }
 }
 

@@ -4,7 +4,8 @@
 //! Words containing `*` or `?` are wildcards matched against the whole name.
 //! Typed filters: `ext:rs,toml`  `size:>10mb`  `size:<1kb`  `modified:<7d`
 //! (changed within 7 days)  `modified:>1y` (older than a year)
-//! `modified:today`  `type:image` (folder image video audio doc code archive).
+//! `modified:today`  `type:image` (folder image video audio doc code archive)
+//! `tag:red` (a colour tag's name, `any` or `none`).
 
 use std::time::{Duration, SystemTime};
 
@@ -72,6 +73,11 @@ pub struct Query {
     pub modified_after: Option<SystemTime>,
     pub modified_before: Option<SystemTime>,
     pub include_hidden: bool,
+    /// `tag:red`: lower-case words that must be in the name of a tag; "any"
+    /// and "none" ask for tagged and untagged items.
+    pub tags: Vec<String>,
+    /// The tag names those words are looked up in, filled in by the caller.
+    pub tag_names: Vec<String>,
 }
 
 impl Query {
@@ -84,6 +90,21 @@ impl Query {
             && self.max_size.is_none()
             && self.modified_after.is_none()
             && self.modified_before.is_none()
+            && self.tags.is_empty()
+    }
+
+    /// Like [`Query::matches`] for a listed entry; hidden items are the
+    /// list's business, and tags are known.
+    pub fn matches_entry(&self, e: &crate::fs::entry::Entry) -> bool {
+        self.matches(&e.name.to_lowercase(), e.is_dir, e.effective_size().unwrap_or(0), e.modified, e.attrs & !(ATTR_HIDDEN | ATTR_SYSTEM)) && self.matches_tags(e.tags)
+    }
+
+    pub fn matches_tags(&self, mask: u8) -> bool {
+        self.tags.iter().all(|t| match t.as_str() {
+            "any" => mask != 0,
+            "none" => mask == 0,
+            t => self.tag_names.iter().enumerate().any(|(i, n)| mask >> i & 1 != 0 && n.to_lowercase().contains(t)),
+        })
     }
 
     /// Applies the UI's filter drop-downs on top of the typed query.
@@ -264,6 +285,10 @@ pub fn parse(text: &str, now: SystemTime) -> Result<Query, String> {
                     }
                     continue;
                 }
+                "tag" | "tags" => {
+                    q.tags.extend(value.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()));
+                    continue;
+                }
                 "type" | "kind" => {
                     q.kind = Some(KindFilter::parse(value).ok_or_else(|| format!("Unknown type \"{value}\" — use folder, image, video, audio, doc, code or archive"))?);
                     continue;
@@ -379,6 +404,16 @@ mod tests {
         assert_eq!(parse_size("1.5 GB"), Some((1.5 * 1024.0 * 1024.0 * 1024.0) as u64));
         assert_eq!(parse_size("512"), Some(512));
         assert_eq!(parse_size("x"), None);
+    }
+
+    #[test]
+    fn tags() {
+        let mut q = parse("tag:red", now()).unwrap();
+        q.tag_names = vec!["Red".into(), "Orange".into()];
+        assert!(q.matches_tags(0b01) && q.matches_tags(0b11) && !q.matches_tags(0b10) && !q.matches_tags(0));
+        assert!(parse("tag:none", now()).unwrap().matches_tags(0));
+        assert!(parse("tag:any", now()).unwrap().matches_tags(4));
+        assert!(!q.is_empty());
     }
 
     #[test]

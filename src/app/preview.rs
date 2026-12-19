@@ -33,6 +33,9 @@ use crate::*;
 const MAX_HITS: usize = 5000;
 const GAP: f32 = 12.0;
 
+/// Kind of preview while nothing is known yet.
+const LOADING: i32 = 99;
+
 pub struct PreviewRequest {
     id: u64,
     path: PathBuf,
@@ -44,8 +47,9 @@ pub struct PreviewRequest {
     /// Show the text of Markdown and web pages instead of the page.
     source: bool,
     sheet: usize,
-    /// The file lives inside this ZIP archive (extracted to a temp file first).
-    archive: Option<(PathBuf, cairn::fs::zip::ZipEntry)>,
+    /// The file lives inside this archive (extracted to a temp file first).
+    archive: Option<(PathBuf, cairn::fs::archive::ArcEntry)>,
+    password: Option<String>,
 }
 
 pub enum PreviewBody {
@@ -177,7 +181,7 @@ impl PreviewCtl {
 }
 
 fn is_archive_ext(ext: &str) -> bool {
-    matches!(ext, "zip" | "jar" | "war" | "apk" | "nupkg" | "vsix" | "whl" | "xpi" | "appx" | "msix" | "aar" | "ipa")
+    matches!(ext, "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "tbz" | "tbz2" | "xz" | "txz" | "zst" | "tzst" | "cbz" | "cbr" | "jar" | "war" | "apk" | "nupkg" | "vsix" | "whl" | "xpi" | "appx" | "msix" | "aar" | "ipa")
 }
 
 fn message(text: impl Into<String>) -> PreviewBody {
@@ -200,16 +204,11 @@ fn build_preview(req: &PreviewRequest) -> (PreviewBody, Vec<(String, String)>) {
             if entry.size > req.limit.max(64 * 1024 * 1024) {
                 return (message("This file is too large to preview from inside the archive. Extract it first."), vec![]);
             }
-            let dir = super::places::archive_temp_dir().join(format!("{:x}", xxhash_rust::xxh3::xxh3_64(format!("{}|{}", zip_path.display(), entry.name).as_bytes())));
-            let target = dir.join(&req.name);
-            if !(target.exists() && std::fs::metadata(&target).map(|m| m.len()).unwrap_or(u64::MAX) == entry.size) {
-                let ok = std::fs::create_dir_all(&dir).is_ok()
-                    && std::fs::File::create(&target).ok().is_some_and(|mut f| cairn::fs::zip::extract(zip_path, entry, &mut f, u64::MAX, &AtomicBool::new(false)).is_ok());
-                if !ok {
-                    return (message("Couldn't read this file from the archive."), vec![]);
-                }
+            match super::archives::extract_temp(zip_path, entry, req.password.as_deref(), req.limit.max(64 * 1024 * 1024)) {
+                Ok(p) => p,
+                Err(e) if e == cairn::fs::archive::NEEDS_PASSWORD => return (message("This file is protected. Open it to type the password."), vec![]),
+                Err(e) => return (message(format!("Couldn't read this file from the archive: {e}")), vec![]),
             }
-            target
         }
         None => req.path.clone(),
     };
@@ -238,8 +237,11 @@ fn build_preview(req: &PreviewRequest) -> (PreviewBody, Vec<(String, String)>) {
         }
     }
     match ext.as_str() {
-        "xlsx" | "xlsm" | "xltx" => {
-            return match Workbook::open(&path).and_then(|b| b.sheet(&path, req.sheet).map(|s| (b, s))) {
+        "xlsx" | "xlsm" | "xltx" | "xls" | "xlt" => {
+            // A few programs give newer files the old ending.
+            let old = ext.len() == 3 && !std::fs::File::open(&path).and_then(|mut f| { let mut b = [0; 2]; std::io::Read::read(&mut f, &mut b).map(|_| b) }).is_ok_and(|b| &b == b"PK");
+            let book = if old { cairn::preview::legacy::read_xls(&path, req.sheet) } else { Workbook::open(&path).and_then(|b| b.sheet(&path, req.sheet).map(|s| (b, s))) };
+            return match book {
                 Ok((book, s)) => (PreviewBody::Sheet { path, book: Arc::new(book), sheet: Box::new(s), index: req.sheet }, meta),
                 Err(e) => (PreviewBody::Message { text: e, path: Some(path) }, meta),
             };
@@ -250,15 +252,20 @@ fn build_preview(req: &PreviewRequest) -> (PreviewBody, Vec<(String, String)>) {
         },
         _ => {}
     }
-    if is_archive_ext(&ext) && cairn::fs::zip::is_zip(&path) {
-        if let Ok(entries) = cairn::fs::zip::list(&path) {
-            let total: u64 = entries.iter().map(|e| e.size).sum();
-            let packed: u64 = entries.iter().map(|e| e.compressed).sum();
-            meta.insert(0, ("Contents".into(), format!("{} files, {} unpacked ({} packed)", format_count(entries.iter().filter(|e| !e.is_dir).count() as u64), format_size(total), format_size(packed))));
-            let mut rows = vec![vec!["Name".to_string(), "Size".into(), "Packed".into(), "Modified".into()]];
-            let truncated = entries.len() > sheet::MAX_ROWS;
-            rows.extend(entries.iter().take(sheet::MAX_ROWS).map(|e| vec![e.name.clone(), if e.is_dir { String::new() } else { format_size(e.size) }, if e.is_dir { String::new() } else { format_size(e.compressed) }, format_datetime(e.modified)]));
-            return (plain_sheet(&path, rows, "Archive contents", truncated), meta);
+    if is_archive_ext(&ext) && cairn::fs::archive::detect(&path).is_some() {
+        match cairn::fs::archive::list(&path, req.password.as_deref()) {
+            Ok(entries) => {
+                let total: u64 = entries.iter().map(|e| e.size).sum();
+                meta.insert(0, ("Contents".into(), format!("{} files, {} unpacked ({} packed)", format_count(entries.iter().filter(|e| !e.is_dir).count() as u64), format_size(total), format_size(req.size))));
+                if entries.iter().any(|e| e.encrypted) {
+                    meta.insert(1, ("Protection".into(), "Needs a password".into()));
+                }
+                let mut rows = vec![vec!["Name".to_string(), "Size".into(), "Modified".into()]];
+                let truncated = entries.len() > 20_000;
+                rows.extend(entries.iter().take(20_000).map(|e| vec![e.name.clone(), if e.is_dir { String::new() } else { format_size(e.size) }, format_datetime(e.modified)]));
+                return (plain_sheet(&path, rows, "Archive contents", truncated), meta);
+            }
+            Err(e) => return (message(e), meta),
         }
     }
     if req.category == Category::Image && cairn::preview::decodable_image(&ext) && req.size < 200 * 1024 * 1024 {
@@ -322,7 +329,7 @@ impl SheetModel {
         let (mut covered, mut joined) = (HashSet::new(), HashMap::<usize, Vec<(usize, usize)>>::new());
         for (&(r, c), &(h, w)) in &sheet.merges {
             for rr in r..r + h.min(2000) {
-                for cc in c..c + w.min(sheet::MAX_COLS) {
+                for cc in c..c + w.min(2000) {
                     if (rr, cc) != (r, c) {
                         covered.insert((rr, cc));
                     }
@@ -494,7 +501,8 @@ fn find_bytes(hay: &[u8], needle: &[u8]) -> bool {
 impl App {
     /// Debounced: previews follow the selection after 120 ms of quiet.
     pub fn schedule_preview(&mut self) {
-        if !self.ui().global::<LayoutData>().get_preview_visible() {
+        let ui = self.ui();
+        if !ui.global::<LayoutData>().get_preview_visible() && !ui.global::<Overlays>().get_quick_visible() {
             return;
         }
         self.selection_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(120), || super::with_app(|a| a.update_preview()));
@@ -551,6 +559,10 @@ impl App {
             self.preview.sheet = 0;
             self.clear_preview_content();
             pd.set_loading(true);
+            // Until it is read, its name is shown with "loading".
+            if pd.get_kind() == 0 {
+                pd.set_kind(LOADING);
+            }
         }
         self.preview.path = Some(e.path.clone());
         pd.set_title(e.name.as_str().into());
@@ -574,6 +586,7 @@ impl App {
             limit: self.preview_limit_bytes(),
             source: self.preview.source,
             sheet: self.preview.sheet,
+            password: archive.as_ref().and_then(|(a, _)| self.passwords.get(a).cloned()),
             archive,
         });
     }

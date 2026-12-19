@@ -5,6 +5,7 @@
 pub mod clipboard;
 pub mod context_menu;
 pub mod dragout;
+pub mod fileinfo;
 pub mod hotkey;
 pub mod instance;
 pub mod office;

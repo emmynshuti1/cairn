@@ -1,14 +1,16 @@
-//! Optional filename index in SQLite (separate `index.db` file). Built only
-//! when the user asks; never runs in the background on its own.
+//! Optional filename index in SQLite (separate `index.db` file), for folders
+//! and whole drives the user chose. It holds names, sizes, dates and file
+//! numbers; [`super::live`] keeps it current.
 //!
 //! Every folder path is stored once (`dirs`) and items refer to it, so an
 //! index of millions of files stays small enough to scan quickly. Queries
-//! scan the names and then apply the full Rust matcher. Indexes made before
-//! v0.3 (`files` table) are still searched until they are rebuilt.
+//! scan the names and then apply the full Rust matcher.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::sync_channel;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection};
@@ -17,13 +19,20 @@ use super::query::Query;
 use super::walker::skip_dir;
 use crate::fs::entry::{classify, Category, Entry, ATTR_REPARSE};
 
-fn open(db: &Path) -> rusqlite::Result<Connection> {
+/// Raised when an index has to be built again to be useful.
+const FORMAT: i64 = 4;
+
+pub(super) fn open(db: &Path) -> rusqlite::Result<Connection> {
     let c = Connection::open(db)?;
-    c.busy_timeout(Duration::from_secs(10))?;
+    c.busy_timeout(Duration::from_secs(20))?;
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != FORMAT {
+        // Older indexes have no sizes, dates or file numbers.
+        c.execute_batch(&format!("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS dirs; DROP TABLE IF EXISTS roots; DROP TABLE IF EXISTS journal; PRAGMA user_version={FORMAT};"))?;
+    }
     c.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=NORMAL;
-         CREATE TABLE IF NOT EXISTS dirs(id INTEGER PRIMARY KEY, root TEXT NOT NULL, path TEXT NOT NULL);
+        "CREATE TABLE IF NOT EXISTS dirs(id INTEGER PRIMARY KEY, root TEXT NOT NULL, path TEXT NOT NULL, num INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS items(
             dir INTEGER NOT NULL,
             name TEXT NOT NULL,
@@ -31,14 +40,16 @@ fn open(db: &Path) -> rusqlite::Result<Connection> {
             size INTEGER NOT NULL,
             modified INTEGER,
             attrs INTEGER NOT NULL,
-            is_dir INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY, built INTEGER, count INTEGER);",
+            is_dir INTEGER NOT NULL,
+            num INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY, built INTEGER, count INTEGER);
+         CREATE TABLE IF NOT EXISTS journal(volume TEXT PRIMARY KEY, id INTEGER NOT NULL, next INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS dirs_path ON dirs(path);
+         CREATE INDEX IF NOT EXISTS dirs_num ON dirs(num);
+         CREATE INDEX IF NOT EXISTS items_dir ON items(dir);
+         CREATE INDEX IF NOT EXISTS items_num ON items(num);",
     )?;
     Ok(c)
-}
-
-fn has_old_table(c: &Connection) -> bool {
-    c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='files'", [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
 }
 
 /// SQLite's LIKE ignores case for ASCII letters only; other names carry a
@@ -59,14 +70,6 @@ fn from_ms(v: Option<i64>) -> Option<SystemTime> {
 fn clear_root(c: &Connection, root: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM items WHERE dir IN (SELECT id FROM dirs WHERE root = ?1)", params![root])?;
     c.execute("DELETE FROM dirs WHERE root = ?1", params![root])?;
-    if has_old_table(c) {
-        let others: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM files WHERE root <> ?1)", params![root], |r| r.get(0))?;
-        if others {
-            c.execute("DELETE FROM files WHERE root = ?1", params![root])?;
-        } else {
-            c.execute("DROP TABLE files", [])?;
-        }
-    }
     Ok(())
 }
 
@@ -79,96 +82,197 @@ fn tidy(c: &Connection) {
     let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
 }
 
-const INSERT_DIR: &str = "INSERT INTO dirs(root, path) VALUES (?1, ?2)";
-const INSERT_ITEM: &str = "INSERT INTO items(dir, name, lower, size, modified, attrs, is_dir) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+const INSERT_DIR: &str = "INSERT INTO dirs(root, path, num) VALUES (?1, ?2, ?3)";
+const INSERT_ITEM: &str = "INSERT INTO items(dir, name, lower, size, modified, attrs, is_dir, num) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
-/// Rebuilds the index for `root`. Reports progress (items indexed) and
-/// returns the number of entries, or an error message.
-pub fn rebuild(db: &Path, root: &Path, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<u64, String> {
-    let mut conn = open(db).map_err(|e| e.to_string())?;
-    let root_s = root.to_string_lossy().to_string();
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    clear_root(&tx, &root_s).map_err(|e| e.to_string())?;
-    let mut count = 0u64;
-    {
-        let mut add_dir = tx.prepare(INSERT_DIR).map_err(|e| e.to_string())?;
-        let mut add = tx.prepare(INSERT_ITEM).map_err(|e| e.to_string())?;
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled".into());
-            }
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-            let id = add_dir.insert(params![root_s, dir.to_string_lossy()]).map_err(|e| e.to_string())?;
-            for item in rd.flatten() {
-                let Ok(md) = item.metadata() else { continue };
-                let attrs = crate::fs::entry::attributes(&md);
-                let name = item.file_name().to_string_lossy().into_owned();
-                let is_dir = md.is_dir();
-                if is_dir && attrs & ATTR_REPARSE == 0 && !skip_dir(&name) {
-                    stack.push(item.path());
+/// One item of a folder, as the index stores it.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub attrs: u32,
+    /// The file system's number for it (NTFS file reference, inode).
+    pub num: u64,
+}
+
+impl Item {
+    /// Folders to look into; links lead elsewhere or in circles.
+    fn descend(&self) -> bool {
+        self.is_dir && self.attrs & ATTR_REPARSE == 0 && !skip_dir(&self.name)
+    }
+}
+
+/// Lists a folder: its own number and its items. One call returns hundreds of
+/// items with everything the index needs, without opening the files.
+#[cfg(windows)]
+pub fn list_dir(dir: &Path) -> Option<(u64, Vec<Item>)> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    let w = crate::fs::paths::wide(dir);
+    let h = unsafe { CreateFileW(PCWSTR(w.as_ptr()), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) }.ok()?;
+    let mut out = Vec::new();
+    let mut own = 0u64;
+    let mut buf = vec![0u64; 8192]; // 64 KB, aligned for the records
+    unsafe {
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        if GetFileInformationByHandle(h, &mut i).is_ok() {
+            own = (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64;
+        }
+        let bytes = buf.len() * 8;
+        let mut class = FileIdBothDirectoryRestartInfo;
+        while GetFileInformationByHandleEx(h, class, buf.as_mut_ptr() as *mut _, bytes as u32).is_ok() {
+            class = FileIdBothDirectoryInfo;
+            let b = std::slice::from_raw_parts(buf.as_ptr() as *const u8, bytes);
+            let mut at = 0usize;
+            while at + 104 <= bytes {
+                // FILE_ID_BOTH_DIR_INFO
+                let u32at = |o: usize| u32::from_le_bytes(b[at + o..at + o + 4].try_into().unwrap());
+                let u64at = |o: usize| u64::from_le_bytes(b[at + o..at + o + 8].try_into().unwrap());
+                let name_len = u32at(60) as usize;
+                let Some(raw) = b.get(at + 104..at + 104 + name_len) else { break };
+                let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let name = String::from_utf16_lossy(&units);
+                if name != "." && name != ".." {
+                    let attrs = u32at(56);
+                    let is_dir = attrs & crate::fs::entry::ATTR_DIRECTORY != 0;
+                    let ticks = u64at(24); // last write time
+                    out.push(Item { name, is_dir, size: if is_dir { 0 } else { u64at(40) }, modified: ticks.checked_sub(116_444_736_000_000_000).map(|t| UNIX_EPOCH + Duration::from_nanos(t.saturating_mul(100))), attrs, num: u64at(96) });
                 }
-                add.execute(params![id, name, lower_copy(&name), if is_dir { 0 } else { md.len() as i64 }, to_ms(md.modified().ok()), attrs as i64, is_dir as i64]).map_err(|e| e.to_string())?;
-                count += 1;
-                if count % 5000 == 0 {
-                    progress(count);
+                let next = u32at(0) as usize;
+                if next == 0 {
+                    break;
+                }
+                at += next;
+            }
+        }
+        let _ = CloseHandle(h);
+    }
+    Some((own, out))
+}
+
+#[cfg(not(windows))]
+pub fn list_dir(dir: &Path) -> Option<(u64, Vec<Item>)> {
+    use std::os::unix::fs::MetadataExt;
+    let own = std::fs::metadata(dir).ok()?.ino();
+    let items = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let md = e.metadata().ok()?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let mut attrs = crate::fs::entry::attributes(&md);
+            if name.starts_with('.') {
+                attrs |= crate::fs::entry::ATTR_HIDDEN;
+            }
+            Some(Item { is_dir: md.is_dir(), size: if md.is_dir() { 0 } else { md.len() }, modified: md.modified().ok(), attrs, num: md.ino(), name })
+        })
+        .collect();
+    Some((own, items))
+}
+
+/// Lists everything under `top` with a few threads; `sink` gets each folder
+/// with its items on the calling thread.
+fn walk(top: &Path, cancel: &AtomicBool, mut sink: impl FnMut(PathBuf, u64, Vec<Item>) -> Result<(), String>) -> Result<(), String> {
+    let stack = Mutex::new(vec![top.to_path_buf()]);
+    let (cv, busy) = (Condvar::new(), AtomicUsize::new(0));
+    let stop = AtomicBool::new(false);
+    let threads = std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(1, 4)).unwrap_or(2);
+    let (tx, rx) = sync_channel::<(PathBuf, u64, Vec<Item>)>(256);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            let (tx, stack, cv, busy, stop) = (tx.clone(), &stack, &cv, &busy, &stop);
+            s.spawn(move || {
+                crate::platform::shell::background_thread();
+                loop {
+                    let dir = {
+                        let mut st = stack.lock().unwrap();
+                        loop {
+                            if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if let Some(d) = st.pop() {
+                                busy.fetch_add(1, Ordering::SeqCst);
+                                break d;
+                            }
+                            if busy.load(Ordering::SeqCst) == 0 {
+                                cv.notify_all();
+                                return;
+                            }
+                            st = cv.wait_timeout(st, Duration::from_millis(50)).unwrap().0;
+                        }
+                    };
+                    if let Some((num, items)) = list_dir(&dir) {
+                        let sub: Vec<PathBuf> = items.iter().filter(|i| i.descend()).map(|i| dir.join(&i.name)).collect();
+                        if !sub.is_empty() {
+                            stack.lock().unwrap().extend(sub);
+                        }
+                        let _ = tx.send((dir, num, items));
+                    }
+                    busy.fetch_sub(1, Ordering::SeqCst);
+                    cv.notify_all();
+                }
+            });
+        }
+        drop(tx);
+        let mut result = Ok(());
+        for (dir, num, items) in rx {
+            if result.is_ok() {
+                result = sink(dir, num, items);
+                if result.is_err() {
+                    stop.store(true, Ordering::Relaxed);
                 }
             }
         }
+        result
+    })?;
+    if cancel.load(Ordering::Relaxed) { Err("Cancelled".into()) } else { Ok(()) }
+}
+
+fn add_item(stmt: &mut rusqlite::CachedStatement, dir: i64, i: &Item) -> rusqlite::Result<()> {
+    stmt.execute(params![dir, i.name, lower_copy(&i.name), i.size as i64, to_ms(i.modified), i.attrs as i64, i.is_dir as i64, i.num as i64]).map(|_| ())
+}
+
+/// Builds the index for `root` again. The old one stays searchable until the
+/// new one is complete. Returns the number of items.
+pub fn rebuild(db: &Path, root: &Path, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<u64, String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    if !root.is_dir() {
+        return Err(format!("\"{}\" isn't available.", root.display()));
     }
-    finish(tx, &root_s, count)?;
+    // Changes made while it is being built are caught up with afterwards.
+    let mark = super::live::position(root);
+    let mut conn = open(db).map_err(e)?;
+    let root_s = root.to_string_lossy().to_string();
+    let tx = conn.transaction().map_err(e)?;
+    clear_root(&tx, &root_s).map_err(e)?;
+    let mut count = 0u64;
+    let mut shown = 0u64;
+    walk(root, cancel, |dir, num, items| {
+        let id = tx.prepare_cached(INSERT_DIR).and_then(|mut s| s.insert(params![root_s, dir.to_string_lossy(), num as i64])).map_err(e)?;
+        let mut add = tx.prepare_cached(INSERT_ITEM).map_err(e)?;
+        for i in &items {
+            add_item(&mut add, id, i).map_err(e)?;
+        }
+        count += items.len() as u64;
+        if count - shown >= 20_000 {
+            shown = count;
+            progress(count);
+        }
+        Ok(())
+    })?;
+    if let Some((volume, id, next)) = mark {
+        // Another root on the same drive may be behind; the older position counts.
+        tx.execute("INSERT INTO journal(volume, id, next) VALUES(?1, ?2, ?3) ON CONFLICT(volume) DO UPDATE SET next = CASE WHEN id = excluded.id THEN MIN(next, excluded.next) ELSE excluded.next END, id = excluded.id", params![volume, id as i64, next]).map_err(e)?;
+    }
+    tx.execute("INSERT OR REPLACE INTO roots(path, built, count) VALUES (?1, ?2, ?3)", params![root_s, to_ms(Some(SystemTime::now())), count as i64]).map_err(e)?;
+    tx.commit().map_err(e)?;
     tidy(&conn);
     progress(count);
-    Ok(count)
-}
-
-fn finish(tx: rusqlite::Transaction, root: &str, count: u64) -> Result<(), String> {
-    let now = to_ms(Some(SystemTime::now()));
-    tx.execute("INSERT OR REPLACE INTO roots(path, built, count) VALUES (?1, ?2, ?3)", params![root, now, count as i64]).map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
-}
-
-/// Replaces the index for a whole drive with the MFT listing (see
-/// [`super::mft`]). Sizes and dates are unknown at this point (stored as 0 /
-/// none) and are shown when an item is opened or previewed.
-pub fn replace_from_mft(db: &Path, root: &Path, records: &[super::mft::MftRecord], progress: &dyn Fn(u64)) -> Result<u64, String> {
-    let resolved = super::mft::resolve(records, root);
-    let mut conn = open(db).map_err(|e| e.to_string())?;
-    let root_s = root.to_string_lossy().to_string();
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    clear_root(&tx, &root_s).map_err(|e| e.to_string())?;
-    let mut count = 0u64;
-    {
-        let mut add_dir = tx.prepare(INSERT_DIR).map_err(|e| e.to_string())?;
-        let mut add = tx.prepare(INSERT_ITEM).map_err(|e| e.to_string())?;
-        // Parent record number → folder id.
-        let mut dirs: HashMap<u64, i64> = HashMap::new();
-        for (path, r) in &resolved {
-            // The Recycle Bin and system folders aren't places to find files,
-            // as in every other search.
-            let top = path.strip_prefix(root).ok().and_then(|p| p.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
-            if top.starts_with('$') || skip_dir(&top) {
-                continue;
-            }
-            let dir = match dirs.get(&r.parent) {
-                Some(d) => *d,
-                None => {
-                    let parent = path.parent().unwrap_or(root);
-                    let id = add_dir.insert(params![root_s, parent.to_string_lossy()]).map_err(|e| e.to_string())?;
-                    dirs.insert(r.parent, id);
-                    id
-                }
-            };
-            let is_dir = r.attrs & crate::fs::entry::ATTR_DIRECTORY != 0;
-            add.execute(params![dir, r.name, lower_copy(&r.name), 0, None::<i64>, r.attrs as i64, is_dir as i64]).map_err(|e| e.to_string())?;
-            count += 1;
-            if count % 50_000 == 0 {
-                progress(count);
-            }
-        }
-    }
-    finish(tx, &root_s, count)?;
-    tidy(&conn);
     Ok(count)
 }
 
@@ -181,8 +285,11 @@ pub fn remove_root(db: &Path, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// (root, built time, entry count) for each indexed root.
+/// (root, last brought up to date, item count) for each indexed root.
 pub fn roots(db: &Path) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
+    if !db.is_file() {
+        return vec![];
+    }
     let Ok(conn) = open(db) else { return vec![] };
     let Ok(mut stmt) = conn.prepare("SELECT path, built, count FROM roots ORDER BY path") else { return vec![] };
     stmt.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), from_ms(r.get(1)?), r.get::<_, i64>(2)? as u64)))
@@ -190,66 +297,223 @@ pub fn roots(db: &Path) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
         .unwrap_or_default()
 }
 
-/// Searches the index. Content matching (if any) is applied by the caller.
-pub fn search(db: &Path, query: &Query, max: usize, cancel: &AtomicBool) -> Result<Vec<Entry>, String> {
+// ---- changes -----------------------------------------------------------------------
+
+/// What happened to one item, by its number.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Gone(u64),
+    /// New, changed, renamed or moved: where it is now.
+    Here { path: PathBuf, item: Item },
+}
+
+fn root_of<'a>(roots: &'a [PathBuf], path: &Path) -> Vec<&'a PathBuf> {
+    roots.iter().filter(|r| crate::fs::paths::is_within(path, r) && !crate::fs::paths::eq_ignore_case(path, r)).collect()
+}
+
+/// Applies changes in one transaction. Returns the number of items added
+/// minus removed.
+pub fn apply(conn: &mut Connection, changes: &[Change]) -> Result<i64, String> {
+    apply_inner(conn, changes).map_err(|e| e.to_string())
+}
+
+fn remove_tree(c: &Connection, dir_path: &str) -> rusqlite::Result<i64> {
+    // '/' sorts right after '.', '\' right after '[': a range instead of LIKE
+    // uses the index and needs no escaping.
+    let sep = std::path::MAIN_SEPARATOR;
+    let after = char::from_u32(sep as u32 + 1).unwrap_or('~');
+    let prefix = dir_path.trim_end_matches(sep);
+    let (lo, hi) = (format!("{prefix}{sep}"), format!("{prefix}{after}"));
+    let n = c.execute("DELETE FROM items WHERE dir IN (SELECT id FROM dirs WHERE path = ?1 OR (path >= ?2 AND path < ?3))", params![dir_path, lo, hi])?;
+    c.execute("DELETE FROM dirs WHERE path = ?1 OR (path >= ?2 AND path < ?3)", params![dir_path, lo, hi])?;
+    Ok(n as i64)
+}
+
+/// Removes an item everywhere, with everything inside it.
+fn remove_num(c: &Connection, num: u64) -> rusqlite::Result<i64> {
+    let dirs: Vec<String> = c.prepare_cached("SELECT path FROM dirs WHERE num = ?1")?.query_map(params![num as i64], |r| r.get(0))?.flatten().collect();
+    let mut n = 0;
+    for d in dirs {
+        n += remove_tree(c, &d)?;
+    }
+    n += c.prepare_cached("DELETE FROM items WHERE num = ?1")?.execute(params![num as i64])? as i64;
+    Ok(n)
+}
+
+fn apply_inner(conn: &mut Connection, changes: &[Change]) -> rusqlite::Result<i64> {
+    let tx = conn.transaction()?;
+    let roots: Vec<PathBuf> = tx.prepare("SELECT path FROM roots")?.query_map([], |r| r.get::<_, String>(0))?.flatten().map(PathBuf::from).collect();
+    let mut delta = 0i64;
+    let mut touched: HashMap<String, i64> = HashMap::new();
+    for c in changes {
+        match c {
+            Change::Gone(num) => delta -= remove_num(&tx, *num)?,
+            Change::Here { path, item } => {
+                let within = root_of(&roots, path);
+                let skipped = path.components().any(|c| skip_dir(&c.as_os_str().to_string_lossy()));
+                let parent = path.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned();
+                // Nothing moved: just refresh size, date and attributes.
+                let same_place = !within.is_empty()
+                    && !skipped
+                    && tx
+                        .prepare_cached("UPDATE items SET size = ?1, modified = ?2, attrs = ?3 WHERE num = ?4 AND name = ?5 AND dir IN (SELECT id FROM dirs WHERE path = ?6)")?
+                        .execute(params![item.size as i64, to_ms(item.modified), item.attrs as i64, item.num as i64, item.name, parent])?
+                        >= within.len();
+                if same_place {
+                    continue;
+                }
+                delta -= remove_num(&tx, item.num)?;
+                if within.is_empty() || skipped {
+                    continue;
+                }
+                for root in within {
+                    let root_s = root.to_string_lossy();
+                    let dir: Option<i64> = tx.prepare_cached("SELECT id FROM dirs WHERE path = ?1 AND root = ?2")?.query_map(params![parent, root_s], |r| r.get(0))?.flatten().next();
+                    // An unknown parent arrives as a change of its own, with
+                    // everything in it.
+                    let Some(dir) = dir else { continue };
+                    add_item(&mut tx.prepare_cached(INSERT_ITEM)?, dir, item)?;
+                    let mut added = 1;
+                    if item.descend() {
+                        added += add_tree(&tx, &root_s, path)?;
+                    }
+                    delta += added;
+                    *touched.entry(root_s.into_owned()).or_default() += added;
+                }
+            }
+        }
+    }
+    let now = to_ms(Some(SystemTime::now()));
+    tx.execute("UPDATE roots SET built = ?1", params![now])?;
+    if delta != 0 {
+        tx.execute("UPDATE roots SET count = (SELECT COUNT(*) FROM items i JOIN dirs d ON d.id = i.dir WHERE d.root = roots.path)", [])?;
+    }
+    tx.commit()?;
+    Ok(delta)
+}
+
+/// Adds a folder that is new to the index with everything in it.
+fn add_tree(tx: &Connection, root: &str, top: &Path) -> rusqlite::Result<i64> {
+    let mut stack = vec![top.to_path_buf()];
+    let mut n = 0;
+    while let Some(d) = stack.pop() {
+        let Some((num, items)) = list_dir(&d) else { continue };
+        let id = tx.prepare_cached(INSERT_DIR)?.insert(params![root, d.to_string_lossy(), num as i64])?;
+        for i in &items {
+            add_item(&mut tx.prepare_cached(INSERT_ITEM)?, id, i)?;
+            if i.descend() {
+                stack.push(d.join(&i.name));
+            }
+        }
+        n += items.len() as i64;
+    }
+    Ok(n)
+}
+
+/// Brings a root up to date without a change journal: folders whose date is
+/// newer than the index are listed again. Finds every new, renamed and
+/// deleted item; sizes of files edited in place stay as they were.
+pub fn refresh_by_dates(db: &Path, root: &Path, cancel: &AtomicBool) -> Result<bool, String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    let mut conn = open(db).map_err(e)?;
+    let root_s = root.to_string_lossy().into_owned();
+    let built: Option<i64> = conn.query_row("SELECT built FROM roots WHERE path = ?1", params![root_s], |r| r.get(0)).map_err(e)?;
+    let since = from_ms(built).unwrap_or(UNIX_EPOCH).checked_sub(Duration::from_secs(3)).unwrap_or(UNIX_EPOCH);
+    let started = SystemTime::now();
+    let dirs: Vec<(i64, PathBuf)> = conn.prepare("SELECT id, path FROM dirs WHERE root = ?1").map_err(e)?.query_map(params![root_s], |r| Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))).map_err(e)?.flatten().collect();
+    if !root.is_dir() {
+        return Ok(false); // an unplugged drive isn't an empty one
+    }
+    let mut stale = Vec::new();
+    for (id, d) in dirs {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        match std::fs::metadata(&d).and_then(|m| m.modified()) {
+            Ok(m) if m < since => {}
+            _ => stale.push((id, d)),
+        }
+    }
+    if stale.is_empty() {
+        conn.execute("UPDATE roots SET built = ?1 WHERE path = ?2", params![to_ms(Some(started)), root_s]).map_err(e)?;
+        return Ok(false);
+    }
+    let tx = conn.transaction().map_err(e)?;
+    let r = (|| -> rusqlite::Result<()> {
+        for (id, d) in stale {
+            let Some((_, items)) = list_dir(&d) else {
+                remove_tree(&tx, &d.to_string_lossy())?;
+                continue;
+            };
+            let old: HashSet<String> = tx.prepare_cached("SELECT name FROM items WHERE dir = ?1 AND is_dir = 1")?.query_map(params![id], |r| r.get(0))?.flatten().collect();
+            tx.prepare_cached("DELETE FROM items WHERE dir = ?1")?.execute(params![id])?;
+            for i in &items {
+                add_item(&mut tx.prepare_cached(INSERT_ITEM)?, id, i)?;
+                if i.descend() && !old.contains(&i.name) {
+                    add_tree(&tx, &root_s, &d.join(&i.name))?;
+                }
+            }
+            let now: HashSet<&str> = items.iter().filter(|i| i.is_dir).map(|i| i.name.as_str()).collect();
+            for gone in old.iter().filter(|n| !now.contains(n.as_str())) {
+                remove_tree(&tx, &d.join(gone).to_string_lossy())?;
+            }
+        }
+        tx.execute("UPDATE roots SET built = ?1, count = (SELECT COUNT(*) FROM items i JOIN dirs d ON d.id = i.dir WHERE d.root = roots.path) WHERE path = ?2", params![to_ms(Some(started)), root_s])?;
+        Ok(())
+    })();
+    r.and_then(|_| tx.commit()).map_err(e)?;
+    Ok(true)
+}
+
+// ---- searching -----------------------------------------------------------------------
+
+/// Searches the index, in `within` only if given. Content matching (if any)
+/// is applied by the caller.
+pub fn search(db: &Path, query: &Query, within: Option<&Path>, max: usize, cancel: &AtomicBool) -> Result<Vec<Entry>, String> {
     let conn = open(db).map_err(|e| e.to_string())?;
     // The longest plain term and the extensions narrow things down in SQL.
     let escape = |t: &str| t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let mut patterns: Vec<String> = query.terms.iter().max_by_key(|t| t.len()).map(|t| format!("%{}%", escape(t))).into_iter().collect();
-    let mut filter = if patterns.is_empty() { String::from("1") } else { String::from("NAME LIKE ?1 ESCAPE '\\'") };
+    const NAME: &str = "COALESCE(i.lower, i.name)";
+    let mut filter = if patterns.is_empty() { String::from("1") } else { format!("{NAME} LIKE ?1 ESCAPE '\\'") };
     if !query.exts.is_empty() {
         let any: Vec<String> = query
             .exts
             .iter()
             .map(|e| {
                 patterns.push(format!("%.{}", escape(e)));
-                format!("NAME LIKE ?{} ESCAPE '\\'", patterns.len())
+                format!("{NAME} LIKE ?{} ESCAPE '\\'", patterns.len())
             })
             .collect();
         filter.push_str(&format!(" AND ({})", any.join(" OR ")));
     }
+    for (limit, op) in [(query.min_size, ">="), (query.max_size, "<=")] {
+        if let Some(n) = limit {
+            filter.push_str(&format!(" AND i.size {op} {}", n.min(i64::MAX as u64)));
+        }
+    }
     let mut out: Vec<Entry> = Vec::new();
     // Overlapping roots (a drive and a folder on it) list items twice.
     let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut sources = vec![format!("SELECT d.path, i.name, i.size, i.modified, i.attrs, i.is_dir FROM items i JOIN dirs d ON d.id = i.dir WHERE {}", filter.replace("NAME", "COALESCE(i.lower, i.name)"))];
-    if has_old_table(&conn) {
-        sources.push(format!("SELECT path, NULL, size, modified, attrs, is_dir FROM files WHERE {}", filter.replace("NAME", "name_lower")));
-    }
-    for sql in sources {
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(&patterns), |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)? != 0))
-            })
-            .map_err(|e| e.to_string())?;
-        for row in rows.flatten() {
-            if cancel.load(Ordering::Relaxed) || out.len() >= max {
-                return Ok(out);
-            }
-            let (path, name, size, modified, attrs, is_dir) = row;
-            let modified = from_ms(modified);
-            let path = match &name {
-                Some(n) => Path::new(&path).join(n),
-                None => PathBuf::from(path),
-            };
-            let name = name.unwrap_or_else(|| crate::fs::entry::display_name(&path));
-            if !query.matches(&name.to_lowercase(), is_dir, size as u64, modified, attrs as u32) || !seen.insert(path.clone()) {
-                continue;
-            }
-            out.push(Entry {
-                category: if is_dir { Category::Folder } else { classify(&name) },
-                name,
-                path,
-                is_dir,
-                size: size as u64,
-                modified,
-                created: None,
-                attrs: attrs as u32,
-                dir_size: None,
-                snippet: String::new(),
-                display_folder: None,
-            });
+    let sql = format!("SELECT d.path, i.name, i.size, i.modified, i.attrs, i.is_dir FROM items i JOIN dirs d ON d.id = i.dir WHERE {filter}");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(&patterns), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)? != 0)))
+        .map_err(|e| e.to_string())?;
+    for row in rows.flatten() {
+        if cancel.load(Ordering::Relaxed) || out.len() >= max {
+            return Ok(out);
         }
+        let (dir, name, size, modified, attrs, is_dir) = row;
+        let modified = from_ms(modified);
+        if !query.matches(&name.to_lowercase(), is_dir, size as u64, modified, attrs as u32) || within.is_some_and(|w| !crate::fs::paths::is_within(Path::new(&dir), w)) {
+            continue;
+        }
+        let path = Path::new(&dir).join(&name);
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        out.push(Entry { category: if is_dir { Category::Folder } else { classify(&name) }, name, path, is_dir, size: size as u64, modified, attrs: attrs as u32, ..Default::default() });
     }
     Ok(out)
 }
@@ -259,90 +523,124 @@ mod tests {
     use super::*;
     use crate::search::query::parse;
 
+    static NO: AtomicBool = AtomicBool::new(false);
+
+    fn base(tag: &str) -> PathBuf {
+        let b = std::env::temp_dir().join(format!("cairn-index-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&b);
+        std::fs::create_dir_all(b.join("root").join("sub")).unwrap();
+        // Full names, as the change journal reports them.
+        crate::fs::recycle::long_path(&b)
+    }
+
+    fn find(db: &Path, q: &str) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = search(db, &parse(q, SystemTime::now()).unwrap(), None, 100, &NO).unwrap().into_iter().map(|e| e.path).collect();
+        v.sort();
+        v
+    }
+
     #[test]
     fn build_and_query() {
-        let base = std::env::temp_dir().join(format!("cairn-index-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let root = base.join("root");
-        std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("alpha.txt"), b"a").unwrap();
+        let b = base("query");
+        let root = b.join("root");
+        std::fs::write(root.join("alpha.txt"), b"abc").unwrap();
         std::fs::write(root.join("sub").join("beta_alpha.rs"), b"b").unwrap();
-        let db = base.join("index.db");
-        let cancel = AtomicBool::new(false);
-        let n = rebuild(&db, &root, &cancel, &|_| {}).unwrap();
-        assert_eq!(n, 3);
-        let r = search(&db, &parse("alpha", SystemTime::now()).unwrap(), 100, &cancel).unwrap();
-        assert_eq!(r.len(), 2);
-        let r = search(&db, &parse("alpha ext:rs", SystemTime::now()).unwrap(), 100, &cancel).unwrap();
-        assert_eq!(r.len(), 1);
+        std::fs::write(root.join("sub").join("Résumé.PDF"), vec![0u8; 5000]).unwrap();
+        let db = b.join("index.db");
+        assert_eq!(rebuild(&db, &root, &NO, &|_| {}).unwrap(), 4);
+        assert_eq!(find(&db, "alpha").len(), 2);
+        assert_eq!(find(&db, "alpha ext:rs").len(), 1);
+        assert_eq!(find(&db, "RÉSUMÉ ext:pdf"), [root.join("sub").join("Résumé.PDF")]);
         // Underscore is literal, not a LIKE wildcard.
-        let r = search(&db, &parse("a_a", SystemTime::now()).unwrap(), 100, &cancel).unwrap();
-        assert_eq!(r.len(), 1);
+        assert_eq!(find(&db, "a_a").len(), 1);
+        // Sizes and dates are known.
+        assert_eq!(find(&db, "size:>2kb"), [root.join("sub").join("Résumé.PDF")]);
+        assert_eq!(find(&db, "modified:<1h ext:txt").len(), 1);
+        let only = |dir: &Path| search(&db, &parse("alpha", SystemTime::now()).unwrap(), Some(dir), 100, &NO).unwrap().len();
+        assert_eq!((only(&root.join("sub")), only(&root)), (1, 2));
         assert_eq!(roots(&db).len(), 1);
         remove_root(&db, &root).unwrap();
-        assert!(search(&db, &parse("alpha", SystemTime::now()).unwrap(), 100, &cancel).unwrap().is_empty());
-        std::fs::remove_dir_all(&base).unwrap();
+        assert!(find(&db, "alpha").is_empty() && roots(&db).is_empty());
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    /// The change as [`super::super::live`] would report it.
+    fn here(path: &Path) -> Change {
+        let name = crate::fs::entry::display_name(path);
+        let (_, items) = list_dir(path.parent().unwrap()).unwrap();
+        Change::Here { path: path.into(), item: items.into_iter().find(|i| i.name == name).unwrap() }
+    }
+
+    fn num(path: &Path) -> u64 {
+        match here(path) {
+            Change::Here { item, .. } => item.num,
+            _ => 0,
+        }
     }
 
     #[test]
-    fn drive_listings_old_indexes_and_accents() {
-        use crate::search::mft::MftRecord;
-        let base = std::env::temp_dir().join(format!("cairn-index-mft-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let db = base.join("index.db");
-        let root = Path::new(if cfg!(windows) { "C:\\" } else { "/" });
-        // An index as v0.2 wrote it.
-        let c = Connection::open(&db).unwrap();
-        c.execute_batch("CREATE TABLE files(path TEXT PRIMARY KEY, root TEXT NOT NULL, name_lower TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER, attrs INTEGER NOT NULL, is_dir INTEGER NOT NULL);").unwrap();
-        let old = root.join("Old").join("Report.TXT");
-        c.execute("INSERT INTO files VALUES (?1, ?2, 'report.txt', 3, NULL, 32, 0)", params![old.to_string_lossy(), root.to_string_lossy()]).unwrap();
+    fn changes_are_applied() {
+        let b = base("apply");
+        let (root, db) = (b.join("root"), b.join("index.db"));
+        std::fs::write(root.join("one.txt"), b"1").unwrap();
+        std::fs::write(root.join("sub").join("two.txt"), b"2").unwrap();
+        rebuild(&db, &root, &NO, &|_| {}).unwrap();
+        let mut c = open(&db).unwrap();
+        // A new file, and an edited one.
+        std::fs::write(root.join("new.txt"), b"new").unwrap();
+        std::fs::write(root.join("one.txt"), vec![b'x'; 3000]).unwrap();
+        assert_eq!(apply(&mut c, &[here(&root.join("new.txt")), here(&root.join("one.txt"))]).unwrap(), 1);
+        assert_eq!(find(&db, "new").len(), 1);
+        assert_eq!(find(&db, "size:>2kb"), [root.join("one.txt")]);
+        // A renamed folder takes its content along.
+        std::fs::rename(root.join("sub"), root.join("moved")).unwrap();
+        apply(&mut c, &[here(&root.join("moved"))]).unwrap();
+        assert_eq!(find(&db, "two"), [root.join("moved").join("two.txt")]);
+        // A folder moved in from elsewhere arrives complete, one moved out goes.
+        std::fs::create_dir_all(b.join("outside").join("deep")).unwrap();
+        std::fs::write(b.join("outside").join("deep").join("three.txt"), b"3").unwrap();
+        std::fs::rename(b.join("outside"), root.join("inside")).unwrap();
+        apply(&mut c, &[here(&root.join("inside"))]).unwrap();
+        assert_eq!(find(&db, "three"), [root.join("inside").join("deep").join("three.txt")]);
+        std::fs::rename(root.join("inside"), b.join("outside")).unwrap();
+        apply(&mut c, &[here(&b.join("outside"))]).unwrap();
+        assert!(find(&db, "three").is_empty());
+        // Deleted, reported twice.
+        let n = num(&root.join("moved"));
+        std::fs::remove_dir_all(root.join("moved")).unwrap();
+        apply(&mut c, &[Change::Gone(n), Change::Gone(n)]).unwrap();
+        assert!(find(&db, "two").is_empty());
+        assert_eq!(roots(&db)[0].2, 2);
         drop(c);
-        let no = AtomicBool::new(false);
-        let find = |q: &str| -> Vec<PathBuf> { search(&db, &parse(q, SystemTime::now()).unwrap(), 100, &no).unwrap().into_iter().map(|e| e.path).collect() };
-        assert_eq!(find("report"), vec![old]);
-        // Rebuilding the drive replaces it.
-        let rec = |frn, parent, name: &str, attrs| MftRecord { frn, parent, name: name.into(), attrs };
-        let recs = [rec(40, 5, "Users", 0x10), rec(41, 40, "Résumé.PDF", 0x20), rec(42, 40, "report_2.txt", 0x20), rec(50, 5, "$Recycle.Bin", 0x16), rec(51, 50, "deleted report.txt", 0x20)];
-        assert_eq!(replace_from_mft(&db, root, &recs, &|_| {}).unwrap(), 3);
-        assert_eq!(find("report"), vec![root.join("Users").join("report_2.txt")]);
-        assert_eq!(find("ext:txt"), vec![root.join("Users").join("report_2.txt")]);
-        assert_eq!(find("RÉSUMÉ ext:pdf"), vec![root.join("Users").join("Résumé.PDF")]);
-        assert!(!has_old_table(&Connection::open(&db).unwrap()));
-        std::fs::remove_dir_all(&base).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
     }
 
-    /// Timing with a real drive index: set CAIRN_OLD_INDEX to a v0.2/v0.3.0
-    /// `index.db`; a converted copy is written next to it.
     #[test]
-    #[ignore]
-    fn size_and_speed_on_a_real_index() {
-        let Some(old) = std::env::var_os("CAIRN_OLD_INDEX").map(PathBuf::from) else { return };
-        let c = Connection::open(&old).unwrap();
-        let mut frn: HashMap<PathBuf, u64> = HashMap::new();
-        let mut recs = Vec::new();
-        let mut q = c.prepare("SELECT path, attrs FROM files").unwrap();
-        let all: Vec<(PathBuf, u32)> = q.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, i64>(1)? as u32))).unwrap().flatten().collect();
-        frn.insert(PathBuf::from("C:\\"), 5);
-        for (i, (p, _)) in all.iter().enumerate() {
-            frn.insert(p.clone(), 100 + i as u64);
-        }
-        for (p, attrs) in &all {
-            if let Some(parent) = p.parent().and_then(|x| frn.get(x)) {
-                recs.push(super::super::mft::MftRecord { frn: frn[p], parent: *parent, name: crate::fs::entry::display_name(p), attrs: *attrs });
-            }
-        }
-        let db = old.with_file_name("index-new.db");
-        let _ = std::fs::remove_file(&db);
-        let t = std::time::Instant::now();
-        let n = replace_from_mft(&db, Path::new("C:\\"), &recs, &|_| {}).unwrap();
-        println!("{n} items written in {:?}, {} MB (was {} MB)", t.elapsed(), std::fs::metadata(&db).unwrap().len() >> 20, std::fs::metadata(&old).unwrap().len() >> 20);
-        for words in ["report", "cargo.toml", "ext:docx", "zzzz-not-there"] {
-            for (label, d) in [("old", &old), ("new", &db)] {
-                let t = std::time::Instant::now();
-                let found = search(d, &parse(words, SystemTime::now()).unwrap(), 50_000, &AtomicBool::new(false)).unwrap().len();
-                println!("{label} {words}: {found} found in {:?}", t.elapsed());
-            }
-        }
+    fn refreshes_by_folder_dates() {
+        let b = base("dates");
+        let (root, db) = (b.join("root"), b.join("index.db"));
+        std::fs::write(root.join("sub").join("old.txt"), b"1").unwrap();
+        rebuild(&db, &root, &NO, &|_| {}).unwrap();
+        std::fs::remove_file(root.join("sub").join("old.txt")).unwrap();
+        std::fs::create_dir_all(root.join("sub").join("fresh")).unwrap();
+        std::fs::write(root.join("sub").join("fresh").join("new.txt"), b"1").unwrap();
+        assert!(refresh_by_dates(&db, &root, &NO).unwrap());
+        assert!(find(&db, "old").is_empty());
+        assert_eq!(find(&db, "new").len(), 1);
+        assert_eq!(roots(&db)[0].2, 3);
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    /// Indexes from before version 0.4 are dropped, not misread.
+    #[test]
+    fn old_indexes_are_replaced() {
+        let b = base("old");
+        let db = b.join("index.db");
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch("CREATE TABLE dirs(id INTEGER PRIMARY KEY, root TEXT, path TEXT); CREATE TABLE items(dir INTEGER, name TEXT); CREATE TABLE roots(path TEXT PRIMARY KEY, built INTEGER, count INTEGER); INSERT INTO roots VALUES('C:\\', 1, 1);").unwrap();
+        drop(c);
+        assert!(roots(&db).is_empty());
+        assert_eq!(rebuild(&db, &b.join("root"), &NO, &|_| {}).unwrap(), 1);
+        std::fs::remove_dir_all(&b).unwrap();
     }
 }

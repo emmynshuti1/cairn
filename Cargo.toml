@@ -6,7 +6,7 @@ default-members = ["."]
 
 [package]
 name = "cairn"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 description = "Cairn — a fast, safe, developer-friendly file manager for Windows"
 license = "MIT"
@@ -38,15 +38,33 @@ tiny-skia = "0.12"
 roxmltree = "0.21"
 hayro = "0.10"
 hayro-interpret = "0.10"
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "util"] }
+tar = { version = "0.4", default-features = false }
+bzip2 = "0.6"
+ruzstd = "0.9"
+cfb = "0.17"
+lzma-rust2 = "0.26"
+flate2 = "1"
+aes = "0.9"
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
+md-5 = "0.11"
+pbkdf2 = "0.13"
+getrandom = "0.4"
 
 # macOS and Linux: pseudo terminals, time zones, disk space; clipboard.
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"
-arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control", "image-data"] }
 
 # Loads fontconfig at run time, so building needs no extra packages.
 [target.'cfg(target_os = "linux")'.dependencies]
 fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+# Pictures from the clipboard.
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
@@ -65,6 +83,7 @@ features = [
     "Win32_System_WinRT",
     "Win32_System_Time",
     "Win32_System_Registry",
+    "Win32_System_RestartManager",
     "Win32_System_Console",
     "Win32_System_Pipes",
     "Win32_System_Ioctl",

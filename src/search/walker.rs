@@ -2,6 +2,7 @@
 //! of folders; matches stream to the sink in batches. Cancellable at any
 //! point; system folders and links are skipped.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,6 +18,10 @@ pub struct SearchParams {
     pub content: Option<ContentMatcher>,
     pub threads: usize,
     pub max_results: usize,
+    /// Tagged items by [`crate::db::tag_key`], for `tag:` searches.
+    pub tags: Arc<HashMap<PathBuf, u8>>,
+    /// Leave out items directly in the root folders (they are listed already).
+    pub skip_top: bool,
 }
 
 pub enum SearchEvent {
@@ -114,8 +119,17 @@ pub fn run(params: SearchParams, cancel: Arc<AtomicBool>, sink: &(dyn Fn(SearchE
                             } else {
                                 files.fetch_add(1, Ordering::Relaxed);
                             }
+                            if params.skip_top && params.roots.contains(&dir) {
+                                continue;
+                            }
                             if params.query.matches(&lower, is_dir, md.len(), md.modified().ok(), attrs) {
                                 let mut entry = Entry::from_metadata(item.path(), name, &md);
+                                if !params.tags.is_empty() {
+                                    entry.tags = params.tags.get(&crate::db::tag_key(&entry.path)).copied().unwrap_or(0);
+                                }
+                                if !params.query.matches_tags(entry.tags) {
+                                    continue;
+                                }
                                 if let Some(cm) = &params.content {
                                     // Online-only cloud files would be downloaded by reading them.
                                     if is_dir || crate::fs::entry::cloud_state(entry.attrs) == 1 {
@@ -162,7 +176,7 @@ pub fn run(params: SearchParams, cancel: Arc<AtomicBool>, sink: &(dyn Fn(SearchE
 /// Convenience used by tests and the index: collect all matches.
 pub fn collect(roots: &[&Path], query: Query, content: Option<ContentMatcher>) -> Vec<Entry> {
     let out = Mutex::new(Vec::new());
-    let params = SearchParams { roots: roots.iter().map(|p| p.to_path_buf()).collect(), query, content, threads: 2, max_results: usize::MAX };
+    let params = SearchParams { roots: roots.iter().map(|p| p.to_path_buf()).collect(), query, content, threads: 2, max_results: usize::MAX, tags: Default::default(), skip_top: false };
     run(params, Arc::new(AtomicBool::new(false)), &|ev| {
         if let SearchEvent::Batch(b) = ev {
             out.lock().unwrap().extend(b);
@@ -219,7 +233,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(true));
         let done = Mutex::new(false);
         run(
-            SearchParams { roots: vec![d.clone()], query: Query::default(), content: None, threads: 2, max_results: 10 },
+            SearchParams { roots: vec![d.clone()], query: Query::default(), content: None, threads: 2, max_results: 10, tags: Default::default(), skip_top: false },
             cancel,
             &|ev| {
                 if let SearchEvent::Done { cancelled, .. } = ev {

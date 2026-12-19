@@ -309,24 +309,6 @@ pub fn background_thread() {
     }
 }
 
-/// The system's "open file" dialog. None when the user cancels.
-pub fn pick_file(title: &str, _kind: &str, extensions: &[&str]) -> Result<Option<PathBuf>, String> {
-    let out = if MAC {
-        let script = "on run argv\nPOSIX path of (choose file with prompt (item 1 of argv))\nend run";
-        Command::new("osascript").args(["-e", script, title]).output()
-    } else if which("zenity").is_some() {
-        let filter = extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(" ");
-        Command::new("zenity").args(["--file-selection", "--title", title, "--file-filter", &filter]).output()
-    } else if which("kdialog").is_some() {
-        Command::new("kdialog").args(["--title", title, "--getopenfilename", "."]).output()
-    } else {
-        return Err("Install zenity or kdialog to choose files.".into());
-    };
-    let out = out.map_err(|e| e.to_string())?;
-    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok((out.status.success() && !p.is_empty()).then(|| p.into()))
-}
-
 pub fn run_elevated_and_wait(_exe: &Path, _args: &str) -> Result<u32, String> {
     Err("This is only available on Windows.".into())
 }

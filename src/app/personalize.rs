@@ -176,14 +176,15 @@ impl App {
     }
 
     pub fn pick_wallpaper(&mut self) {
-        match cairn::platform::shell::pick_file("Choose a background picture", "Pictures", &["png", "jpg", "jpeg", "bmp", "webp", "gif", "tif", "tiff"]) {
-            Ok(Some(path)) => {
-                self.ui().global::<Prefs>().set_wallpaper(path.to_string_lossy().to_string().into());
-                self.personal_setting_changed("wallpaper");
+        use super::picker::{Ask, Want};
+        use cairn::platform::shell::{known_folder, KnownFolder};
+        let ask = Ask::new(Want::File, "Choose a background picture", "Use this picture").types(&[("Pictures", &["png", "jpg", "jpeg", "bmp", "webp", "gif", "tif", "tiff"])]).dir(known_folder(KnownFolder::Pictures));
+        self.pick(ask, |a, v| {
+            if let Some(path) = v.first() {
+                a.ui().global::<Prefs>().set_wallpaper(path.to_string_lossy().to_string().into());
+                a.personal_setting_changed("wallpaper");
             }
-            Ok(None) => {}
-            Err(e) => self.error(e),
-        }
+        });
     }
 
     pub fn reset_personalization(&mut self) {

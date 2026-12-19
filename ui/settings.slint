@@ -5,7 +5,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Glyph, TextButton, Segmented, ToggleRow, Card, SectionTitle, HLine, VLine, IconButton } from "widgets.slint";
 import { TipArea } from "tooltip.slint";
-import { Prefs, Bridge, LayoutData, ThemeCard, Swatch, ShellRow } from "state.slint";
+import { Prefs, Bridge, LayoutData, ThemeCard, Swatch, ShellRow, PaneData } from "state.slint";
 
 component RailItem inherits Rectangle {
     in property <string> text;
@@ -252,7 +252,30 @@ export component SettingsView inherits Rectangle {
             }
         }
         VLine { }
-        if Prefs.section == 2: VerticalLayout {
+        if Prefs.finding: VerticalLayout {
+            padding: 28px;
+            spacing: 6px;
+            alignment: start;
+            Text { text: Prefs.found.length == 0 ? "No setting found" : "Settings found"; color: Theme.text; font-size: Theme.font-heading; font-weight: 600; }
+            Rectangle { height: 6px; }
+            for h in Prefs.found: Rectangle {
+                height: 44px;
+                border-radius: 6px * Theme.corner-scale;
+                background: ht.has-hover ? Theme.hover : Theme.surface-alt;
+                accessible-role: button;
+                accessible-label: h.title;
+                ht := TouchArea { mouse-cursor: pointer; clicked => { Prefs.section = h.section; Bridge.filter-changed(PaneData.active-pane, ""); } }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    Text { text: h.title; color: Theme.text; vertical-alignment: center; }
+                    Text { text: h.detail; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Glyph { source: Icons.chevron-right; y: (parent.height - self.height) / 2; }
+                }
+            }
+        }
+        if !Prefs.finding && Prefs.section == 2: VerticalLayout {
             padding: 28px;
             padding-bottom: 12px;
             spacing: 10px;
@@ -316,7 +339,7 @@ export component SettingsView inherits Rectangle {
                 }
             }
         }
-        if Prefs.section != 2: ScrollView {
+        if !Prefs.finding && Prefs.section != 2: ScrollView {
             content-height: page.preferred-height;
             content-width: self.visible-width;
             page := VerticalLayout {
@@ -552,9 +575,17 @@ export component SettingsView inherits Rectangle {
                     }
                     HLine { }
                     ToggleRow {
-                        title: "Show Date created column";
-                        checked: LayoutData.show-created;
-                        toggled(v) => { LayoutData.show-created = v; Bridge.layout-changed(); }
+                        title: "Filter box looks in subfolders";
+                        description: "Typing in the filter box of a folder also finds matches in all folders inside it. The button in the box switches this too.";
+                        checked: Prefs.deep-filter;
+                        toggled(v) => { Prefs.deep-filter = v; Bridge.setting-changed("deep-filter"); }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Git status";
+                        description: "In folders of a Git repository, marks changed (M) and new (N) files and shows the branch in the status bar. Cairn only reads the repository; it never runs Git.";
+                        checked: Prefs.git-status;
+                        toggled(v) => { Prefs.git-status = v; Bridge.setting-changed("git-status"); }
                     }
                     HLine { }
                     ToggleRow {
@@ -594,12 +625,12 @@ export component SettingsView inherits Rectangle {
                 }
                 if Prefs.section == 3: Page {
                     title: "Search & index";
-                    subtitle: "Searching a folder always works without an index. An index makes name searches over the folders you choose return instantly. Cairn never indexes in the background on its own — it rebuilds only when you ask.";
+                    subtitle: "Searching a folder always works without an index. An index makes searches by name, size and date over the folders and drives you choose return instantly. Nothing is indexed until you add it here.";
                     SettingRow {
                         title: "Indexed folders";
                         description: Prefs.index-status;
                         TextButton {
-                            text: "Add open folder";
+                            text: "Add folder…";
                             has-icon: true;
                             icon: Icons.plus;
                             y: (parent.height - self.height) / 2;
@@ -615,12 +646,18 @@ export component SettingsView inherits Rectangle {
                     }
                     SettingRow {
                         title: "Index a whole drive";
-                        description: "Reads the drive's NTFS file table to list every file and folder, which takes about a minute per few million items. Windows asks for administrator approval for this one step; Cairn itself never runs as administrator. Uses the drive of the folder you have open.";
+                        description: "Lists every file and folder of the drive you have open, with sizes and dates. This takes a few minutes the first time and needs no administrator approval. Progress is shown under Operations.";
                         TextButton {
                             text: "Index whole drive…";
                             y: (parent.height - self.height) / 2;
                             clicked => { Bridge.index-drive(); }
                         }
+                    }
+                    ToggleRow {
+                        title: "Keep the index up to date";
+                        description: "New, changed, renamed and deleted files appear within seconds, including what changed while Cairn was closed (on NTFS drives).";
+                        checked: Prefs.index-live;
+                        toggled(v) => { Prefs.index-live = v; Bridge.setting-changed("index-live"); }
                     }
                     Card {
                         VerticalLayout {

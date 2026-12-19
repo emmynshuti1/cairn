@@ -98,6 +98,8 @@ pub struct UndoPlan {
     pub renames: Vec<(PathBuf, PathBuf)>,
     /// Items created by the operation, to be sent to the Recycle Bin.
     pub recycle: Vec<PathBuf>,
+    /// Folders made to move files into; they go if they are empty again.
+    pub empty_dirs: Vec<PathBuf>,
     /// Items to restore from the Recycle Bin: (original path, deleted not before).
     pub restore: Vec<(PathBuf, SystemTime)>,
     /// Cross-volume moves back, run through the job queue for progress.
@@ -127,6 +129,8 @@ pub fn plan_undo(rec: &OpRecord) -> Result<UndoPlan, String> {
                     plan.problems.push(format!("\"{}\" no longer exists.", display_name(p)));
                 } else if rec.kind == OpKind::NewFolder && std::fs::read_dir(p).map(|mut d| d.next().is_some()).unwrap_or(false) {
                     plan.problems.push(format!("\"{}\" is no longer empty, so it was left in place.", display_name(p)));
+                } else if rec.kind == OpKind::Move && p.is_dir() {
+                    plan.empty_dirs.push(p.clone());
                 } else {
                     plan.recycle.push(p.clone());
                 }
@@ -183,6 +187,9 @@ pub fn run_direct(plan: &UndoPlan) -> Vec<String> {
         if let Err(e) = std::fs::rename(current, original) {
             problems.push(format!("Couldn't move \"{}\" back: {}", display_name(current), super::listing::short_error(&e)));
         }
+    }
+    for d in plan.empty_dirs.iter().rev() {
+        let _ = std::fs::remove_dir(d); // fails, as it should, if something is in it
     }
     if !plan.recycle.is_empty() {
         if let Err(e) = recycle::send_to_recycle_bin(&plan.recycle) {

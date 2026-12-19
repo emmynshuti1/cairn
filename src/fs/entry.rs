@@ -52,10 +52,11 @@ pub fn cloud_state(attrs: u32) -> i32 {
 
 /// File categories. The numeric values are part of the UI contract
 /// (Theme.category-color / Icons.for-category in ui/).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Category {
     Folder = 0,
+    #[default]
     Generic = 1,
     Image = 2,
     Video = 3,
@@ -100,7 +101,7 @@ impl Category {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Entry {
     pub name: String,
     pub path: PathBuf,
@@ -108,6 +109,7 @@ pub struct Entry {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub created: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
     pub attrs: u32,
     pub category: Category,
     /// Folder size once calculated on request.
@@ -117,6 +119,12 @@ pub struct Entry {
     /// Folder to show instead of the real parent (Recycle Bin: the original
     /// location; archives: the folder inside the archive).
     pub display_folder: Option<String>,
+    /// Colour tags, one bit each (see [`super::columns`]).
+    pub tags: u8,
+    /// Git state, an index into [`super::columns::GIT`].
+    pub git: u8,
+    /// Details read from the file itself (size in pixels, length, title…).
+    pub details: Vec<(super::columns::Col, String)>,
 }
 
 impl Entry {
@@ -132,14 +140,13 @@ impl Entry {
             size: if is_dir { 0 } else { md.len() },
             modified: md.modified().ok(),
             created: md.created().ok(),
+            accessed: md.accessed().ok(),
             attrs,
             is_dir,
             category,
             name,
             path,
-            dir_size: None,
-            snippet: String::new(),
-            display_folder: None,
+            ..Default::default()
         }
     }
 

@@ -327,7 +327,7 @@ impl Od<'_> {
                                 let w = it.next().and_then(length).unwrap_or(0.5);
                                 Some((it.last().and_then(css_colour).unwrap_or(0), w))
                             };
-                            cells.push(Cell { blocks, span: tc.num("number-columns-spanned").unwrap_or(1.0) as usize, merged: false, shade: get("background-color").and_then(css_colour), borders: [side("border-top"), side("border-right"), side("border-bottom"), side("border-left")], valign: 0 });
+                            cells.push(Cell { blocks, span: tc.num("number-columns-spanned").unwrap_or(1.0) as usize, merged: false, shade: get("background-color").and_then(css_colour), borders: [side("border-top"), side("border-right"), side("border-bottom"), side("border-left")], valign: 0, turn: 0.0 });
                         }
                         rows.push(Row { cells, min_height: 0.0 });
                     }
