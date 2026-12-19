@@ -194,6 +194,10 @@ pub struct App {
     /// What Quick Look changed and puts back when it closes.
     pub quick_look_restore: Option<(bool, f32)>,
     /// Extracting, compressing and indexing: how to stop each of them.
+    /// An operation that began after everything in the history and hasn't
+    /// been entered there yet; and whether Ctrl+Z is waiting for it.
+    pub latest_op: Option<u64>,
+    pub undo_waits: bool,
     pub side_jobs: HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub side_counter: u64,
     /// Started with `--pick`: only the dialog is shown.
@@ -418,6 +422,8 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
         compare: None,
         index_watch: None,
         quick_look_restore: None,
+        latest_op: None,
+        undo_waits: false,
         side_jobs: HashMap::new(),
         side_counter: 0,
         pick_only: false,

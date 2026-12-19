@@ -106,6 +106,13 @@ fn steps() -> Vec<Step> {
         expect("deleted", |_, t| !t.join("one.txt").exists()),
         act("undo the delete", |a, _| a.run_command("undo")),
         expect("restored from the Recycle Bin", |_, t| t.join("one.txt").exists()),
+        expect("and nothing older was undone", |a, t| !a.undo_waits && a.latest_op.is_none() && t.join("Alpha").join("two (2).txt").exists()),
+        act("delete it and press Ctrl+Z in the same moment", |a, _| {
+            select(a, &["one.txt"]);
+            a.run_command("delete");
+            a.run_command("undo");
+        }),
+        expect("the delete itself was undone", |a, t| !a.undo_waits && a.latest_op.is_none() && t.join("one.txt").exists() && t.join("Alpha").join("two (2).txt").exists() && a.history.iter().filter(|h| h.undone).count() == 4),
         act("batch rename the .txt files", |a, _| {
             select(a, &["one.txt", "two.txt"]);
             a.open_batch_rename();

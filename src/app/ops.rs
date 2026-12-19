@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use slint::{ComponentHandle, SharedString};
 
@@ -819,7 +819,17 @@ impl App {
     // ---- jobs ----------------------------------------------------------------------
 
     pub fn submit_job(&mut self, spec: JobSpec) {
-        self.jobs.submit(spec);
+        self.latest_op = Some(self.jobs.submit(spec));
+    }
+
+    /// An operation has ended and is in the history now (if it did anything).
+    pub fn op_settled(&mut self, id: u64) {
+        if self.latest_op == Some(id) {
+            self.latest_op = None;
+        }
+        if self.latest_op.is_none() && std::mem::take(&mut self.undo_waits) {
+            slint::Timer::single_shot(Duration::ZERO, || super::with_app(|a| a.undo_latest()));
+        }
     }
 
     pub fn on_job_progress(&mut self, p: JobProgress) {
@@ -858,7 +868,10 @@ impl App {
         self.refresh_folders(&folders);
         self.after_dups_job(&r);
         // History and feedback.
+        let newest = self.latest_op;
         let rec_id = if !r.effects.is_empty() { Some(self.record_report(&r, &summary)) } else { None };
+        self.latest_op = newest; // a newer one may still be at work
+        self.op_settled(r.id);
         let undoable = rec_id.and_then(|id| self.history.iter().find(|h| h.id == id)).is_some_and(|h| h.undo_status().0);
         match r.state {
             JobState::Done => {
@@ -1034,6 +1047,7 @@ impl App {
         let id = self.db.add_history(time, kind, &summary, &effects);
         self.history.insert(0, OpRecord { id, time, kind, summary, effects, undone: false });
         self.history.truncate(200);
+        self.latest_op = None; // what was just done is the newest
         self.refresh_history_rows();
         id
     }
@@ -1057,6 +1071,20 @@ impl App {
     }
 
     pub fn undo_latest(&mut self) {
+        // A file is gone before its deletion is in the history. Undoing now
+        // would undo the operation before it, so wait for the newest one.
+        if let Some(op) = self.latest_op {
+            if !std::mem::replace(&mut self.undo_waits, true) {
+                slint::Timer::single_shot(Duration::from_secs(3), move || {
+                    super::with_app(move |a| {
+                        if a.latest_op == Some(op) && std::mem::take(&mut a.undo_waits) {
+                            a.toast("The last operation is still running. Undo it when it has finished, or cancel it under Operations.", 0, Some(("Operations", ToastAction::OpenOperations)));
+                        }
+                    })
+                });
+            }
+            return;
+        }
         let Some(id) = self.history.iter().find(|h| h.undo_status().0).map(|h| h.id) else {
             self.toast("Nothing to undo.", 0, None);
             return;

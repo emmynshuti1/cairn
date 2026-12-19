@@ -99,6 +99,7 @@ impl App {
 
     pub fn end_side_job(&mut self, id: u64, state: JobState, summary: &str) {
         self.side_jobs.remove(&id);
+        self.op_settled(id);
         let p = JobProgress { id, state, title: summary.into(), current: String::new(), bytes_done: 0, bytes_total: 0, items_done: 0, items_total: 0, speed: 0.0, eta: None };
         match self.job_views.iter_mut().find(|j| j.progress.id == id) {
             Some(j) => j.progress = p,
@@ -278,6 +279,7 @@ impl App {
         let password = self.passwords.get(&path).cloned();
         let name = display_name(&path);
         let job = self.begin_side_job(&format!("Extracting \"{name}\""), 0);
+        self.latest_op = Some(job.id);
         let mut report = job.reporter();
         std::thread::spawn(move || {
             let mut skipped = Vec::new();
@@ -381,6 +383,7 @@ impl App {
         let name = display_name(&dest);
         let total = archive::measure(&req.sources).1;
         let job = self.begin_side_job(&format!("Compressing to \"{name}\""), total);
+        self.latest_op = Some(job.id);
         let mut report = job.reporter();
         std::thread::spawn(move || {
             let r = archive::create(&dest, kind, &req.sources, password.as_deref(), &job.cancel, &mut |n| report("", n));
@@ -526,6 +529,7 @@ impl App {
         let name = display_name(&path);
         let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) + archive::measure(&change.add.iter().map(|a| a.0.clone()).collect::<Vec<_>>()).1;
         let job = self.begin_side_job(&format!("Updating \"{name}\""), total);
+        self.latest_op = Some(job.id);
         let mut report = job.reporter();
         std::thread::spawn(move || {
             cairn::platform::thumbs::com_init(true);
