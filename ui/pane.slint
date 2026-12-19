@@ -1,0 +1,474 @@
+// A pane: tab strip, navigation bar and the active tab's content.
+
+import { Theme } from "theme.slint";
+import { TipArea } from "tooltip.slint";
+import { Icons } from "icons.slint";
+import { Glyph, IconButton, Field, Spinner, HLine } from "widgets.slint";
+import { PaneState, TabInfo, TabKind, Crumb, Bridge, PaneData, FocusRequest, SearchState, StorageState, DupState } from "state.slint";
+import { FileList } from "filelist.slint";
+import { HomeView } from "home.slint";
+import { SearchView } from "search.slint";
+import { StorageView, DuplicatesView } from "storage.slint";
+import { SettingsView } from "settings.slint";
+import { RecycleView, ArchiveView } from "recycle.slint";
+
+export component TabIcon inherits Glyph {
+    in property <TabKind> kind;
+    source: kind == TabKind.home ? Icons.home
+        : kind == TabKind.search ? Icons.search
+        : kind == TabKind.storage ? Icons.storage
+        : kind == TabKind.duplicates ? Icons.duplicates
+        : kind == TabKind.settings ? Icons.settings
+        : kind == TabKind.recycle ? Icons.trash
+        : kind == TabKind.archive ? Icons.archive
+        : Icons.folder;
+    width: 14px;
+    height: 14px;
+}
+
+component Tab inherits Rectangle {
+    in property <TabInfo> info;
+    in property <int> pane;
+    in property <int> idx;
+    in property <bool> pane-active;
+    min-width: 96px;
+    max-width: 220px;
+    preferred-width: 180px;
+    height: 34px;
+    accessible-role: tab;
+    accessible-label: info.title;
+    accessible-item-selected: info.active;
+    accessible-action-default => { Bridge.tab-select(pane, idx); }
+
+    Rectangle {
+        y: 4px;
+        height: parent.height - 4px;
+        border-radius: 7px * Theme.corner-scale;
+        background: root.info.active ? Theme.surface : touch.has-hover ? Theme.hover : transparent;
+        border-width: root.info.active ? 1px : 0px;
+        border-color: Theme.border;
+        // Hide the bottom border so the active tab merges with the nav bar.
+        if root.info.active: Rectangle {
+            y: parent.height - 7px;
+            height: 8px;
+            x: 1px;
+            width: parent.width - 2px;
+            background: Theme.surface;
+        }
+        if root.info.active && root.pane-active: Rectangle {
+            y: 0;
+            x: 10px;
+            width: parent.width - 20px;
+            height: 2px;
+            border-radius: 1px;
+            background: Theme.accent;
+        }
+    }
+    // Drop files on a folder tab to copy/move them into that folder.
+    tab-drop := DropArea {
+        enabled: root.info.kind == TabKind.folder && root.info.path != "";
+        can-drop(e) => { return Bridge.drop-path-action(root.info.path, e.data); }
+        dropped(e) => { return Bridge.drop-on-path(root.info.path, e.data); }
+    }
+    if tab-drop.has-drag: Rectangle {
+        y: 4px;
+        height: parent.height - 4px;
+        border-radius: 7px * Theme.corner-scale;
+        border-width: 2px;
+        border-color: Theme.accent;
+        background: Theme.selection;
+    }
+    touch := TipArea {
+        tip: root.info.path != "" ? root.info.path : root.info.title;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                Bridge.activate-pane(root.pane);
+                Bridge.tab-select(root.pane, root.idx);
+            }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.middle {
+                Bridge.tab-close(root.pane, root.idx);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 4px;
+        padding-top: 4px;
+        spacing: 7px;
+        TabIcon {
+            kind: root.info.kind;
+            y: (parent.height - self.height) / 2;
+            tint: root.info.active ? Theme.accent : Theme.text-muted;
+        }
+        Text {
+            text: root.info.title;
+            color: root.info.active ? Theme.text : Theme.text-muted;
+            font-size: Theme.font-small + 0.5px;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        IconButton {
+            icon: Icons.close;
+            size: 22px;
+            glyph-size: 11px;
+            tooltip: "Close tab (Ctrl+W)";
+            y: (parent.height - self.height) / 2;
+            opacity: touch.has-hover || root.info.active || self.hovered ? 1 : 0;
+            clicked => { Bridge.tab-close(root.pane, root.idx); }
+        }
+    }
+}
+
+component TabStrip inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    in property <bool> pane-active;
+    height: 34px;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 2px;
+        for t[i] in root.state.tabs: Tab {
+            info: t;
+            pane: root.pane;
+            idx: i;
+            pane-active: root.pane-active;
+        }
+        IconButton {
+            icon: Icons.plus;
+            size: 28px;
+            glyph-size: 14px;
+            y: 5px;
+            tooltip: "New tab (Ctrl+T)";
+            clicked => { Bridge.activate-pane(root.pane); Bridge.tab-new(root.pane); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+component CrumbButton inherits Rectangle {
+    in property <Crumb> crumb;
+    in property <bool> last;
+    in property <int> pane;
+    height: 26px;
+    width: row.preferred-width + 12px;
+    border-radius: 4px * Theme.corner-scale;
+    background: drop.has-drag ? Theme.selection-strong : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: crumb.label;
+    drop := DropArea {
+        can-drop(e) => { return Bridge.drop-path-action(root.crumb.path, e.data); }
+        dropped(e) => { return Bridge.drop-on-path(root.crumb.path, e.data); }
+        touch := TipArea {
+            tip: root.crumb.path;
+            mouse-cursor: pointer;
+            clicked => { Bridge.navigate(root.pane, root.crumb.path); }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.middle {
+                    Bridge.navigate-new-tab(root.pane, root.crumb.path);
+                }
+            }
+        }
+    }
+    row := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.crumb.label;
+            color: root.last ? Theme.text : Theme.text-muted;
+            font-weight: root.last ? 600 : 400;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component AddressBar inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    property <bool> editing: false;
+    property <int> token: FocusRequest.address-token;
+    // Fixed layout info so the bar's size never depends on its crumbs.
+    min-width: 120px;
+    preferred-width: 200px;
+    property <length> crumb-space: self.width - 56px;
+    property <bool> overflow: root.state.crumbs.length > 0 && root.state.crumbs[0].tail-width > crumb-space;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: editing ? Theme.surface : Theme.surface-alt;
+    border-width: 1px;
+    border-color: editing ? Theme.accent : Theme.border;
+    clip: false;
+
+    public function start-edit() {
+        editing = true;
+        field.text = root.state.path;
+        field.focus-input();
+    }
+    changed token => {
+        if FocusRequest.address-pane == root.pane { start-edit(); }
+    }
+
+    if !root.editing: Rectangle {
+        clip: true;
+        TouchArea {
+            mouse-cursor: text;
+            clicked => { root.start-edit(); }
+        }
+        crumb-row := HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 4px;
+            spacing: 0px;
+            // Long paths scroll left so the current folder stays visible.
+            alignment: start;
+            Glyph {
+                source: root.state.kind == TabKind.folder ? Icons.folder
+                    : root.state.kind == TabKind.search ? Icons.search
+                    : root.state.kind == TabKind.storage ? Icons.storage
+                    : root.state.kind == TabKind.duplicates ? Icons.duplicates
+                    : root.state.kind == TabKind.settings ? Icons.settings
+                    : root.state.kind == TabKind.recycle ? Icons.trash
+                    : root.state.kind == TabKind.archive ? Icons.archive
+                    : Icons.home;
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+            }
+            Rectangle { width: 4px; }
+            if root.overflow: Rectangle {
+                width: 26px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px * Theme.corner-scale;
+                background: more-touch.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Show the start of the path";
+                Text { text: "…"; color: Theme.text-muted; }
+                more-touch := TipArea {
+                    tip: root.state.path;
+                    mouse-cursor: pointer;
+                    clicked => { root.start-edit(); }
+                }
+            }
+            for c[i] in root.state.crumbs: HorizontalLayout {
+                visible: i == root.state.crumbs.length - 1 || c.tail-width <= root.crumb-space;
+                width: self.visible ? self.preferred-width : 0px;
+                if i > 0: Glyph {
+                    source: Icons.chevron-right;
+                    width: 12px;
+                    height: 12px;
+                    y: (parent.height - self.height) / 2;
+                    tint: Theme.text-faint;
+                }
+                CrumbButton {
+                    crumb: c;
+                    last: i == root.state.crumbs.length - 1;
+                    pane: root.pane;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            if root.state.kind != TabKind.folder && root.state.kind != TabKind.archive: Text {
+                text: root.state.title;
+                color: Theme.text;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+    field := Field {
+        visible: root.editing;
+        has-icon: false;
+        clearable: false;
+        border-width: 0px;
+        background: transparent;
+        placeholder: "Type a path: C:\\, ~/Documents, /mnt/c/…, %APPDATA%, file:///…";
+        edited(t) => { Bridge.address-edited(root.pane, t); }
+        accepted(t) => {
+            root.editing = false;
+            Bridge.address-submitted(root.pane, t);
+            FocusRequest.list-token += 1;
+        }
+        escape => { root.editing = false; FocusRequest.list-token += 1; }
+        changed has-focus => {
+            if !self.has-focus { root.editing = false; }
+        }
+        key(e) => {
+            if e.text == Key.Tab && PaneData.completions.length > 0 && PaneData.completion-pane == root.pane {
+                self.text = PaneData.completions[0];
+                Bridge.address-edited(root.pane, self.text);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if root.editing && PaneData.completion-pane == root.pane && PaneData.completions.length > 0: Rectangle {
+        y: parent.height + 4px;
+        height: min(PaneData.completions.length, 8) * 28px + 8px;
+        background: Theme.raised;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: Theme.shadow;
+        VerticalLayout {
+            padding: 4px;
+            for c[i] in PaneData.completions: Rectangle {
+                height: 28px;
+                visible: i < 8;
+                border-radius: 4px * Theme.corner-scale;
+                background: ct.has-hover ? Theme.hover : transparent;
+                ct := TouchArea {
+                    clicked => {
+                        root.editing = false;
+                        Bridge.address-submitted(root.pane, c);
+                        FocusRequest.list-token += 1;
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    spacing: 8px;
+                    Glyph { source: Icons.folder; width: 14px; height: 14px; y: 7px; tint: Theme.category-color(0); }
+                    Text { text: c; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                }
+            }
+        }
+    }
+}
+
+component NavBar inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    height: 44px;
+    background: Theme.surface;
+    z: 20;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 2px;
+        IconButton {
+            icon: Icons.back;
+            enabled: root.state.can-back;
+            tooltip: "Back (Alt+Left)";
+            clicked => { Bridge.activate-pane(root.pane); Bridge.go-back(root.pane); }
+        }
+        IconButton {
+            icon: Icons.forward;
+            enabled: root.state.can-forward;
+            tooltip: "Forward (Alt+Right)";
+            clicked => { Bridge.activate-pane(root.pane); Bridge.go-forward(root.pane); }
+        }
+        IconButton {
+            icon: Icons.up;
+            enabled: root.state.can-up;
+            tooltip: "Up one level (Alt+Up)";
+            clicked => { Bridge.activate-pane(root.pane); Bridge.go-up(root.pane); }
+        }
+        IconButton {
+            icon: Icons.refresh;
+            tooltip: "Refresh (Ctrl+R)";
+            clicked => { Bridge.activate-pane(root.pane); Bridge.refresh(root.pane); }
+        }
+        Rectangle { width: 6px; }
+        AddressBar {
+            state: root.state;
+            pane: root.pane;
+            horizontal-stretch: 3;
+        }
+        if root.state.kind == TabKind.folder || root.state.kind == TabKind.recycle || root.state.kind == TabKind.archive: Rectangle { width: 6px; }
+        if root.state.kind == TabKind.folder || root.state.kind == TabKind.recycle || root.state.kind == TabKind.archive: filter := Field {
+            min-width: 110px;
+            max-width: 230px;
+            horizontal-stretch: 1;
+            has-icon: true;
+            icon: Icons.filter;
+            placeholder: "Filter this folder";
+            text: root.state.filter;
+            property <int> token: FocusRequest.filter-token;
+            changed token => {
+                if PaneData.active-pane == root.pane { self.focus-input(); }
+            }
+            edited(t) => { Bridge.filter-changed(root.pane, t); }
+            accepted => { FocusRequest.list-token += 1; }
+            escape => {
+                self.text = "";
+                Bridge.filter-changed(root.pane, "");
+                FocusRequest.list-token += 1;
+            }
+        }
+    }
+}
+
+export component PaneView inherits Rectangle {
+    in property <PaneState> state;
+    in property <SearchState> search;
+    in property <StorageState> storage;
+    in property <DupState> dups;
+    in property <int> pane;
+    in property <bool> active;
+    background: Theme.surface;
+    border-radius: Theme.radius-large;
+    border-width: 1px;
+    border-color: PaneData.split && root.active ? Theme.accent.with-alpha(0.55) : Theme.border;
+    clip: true;
+
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { Bridge.activate-pane(root.pane); }
+        }
+    }
+    VerticalLayout {
+        Rectangle {
+            background: Theme.surface-alt;
+            TabStrip {
+                state: root.state;
+                pane: root.pane;
+                pane-active: root.active;
+            }
+        }
+        NavBar {
+            state: root.state;
+            pane: root.pane;
+        }
+        HLine { }
+        Rectangle {
+            vertical-stretch: 1;
+            if root.state.kind == TabKind.folder: FileList {
+                state: root.state;
+                pane: root.pane;
+                pane-active: root.active;
+                search-mode: false;
+            }
+            if root.state.kind == TabKind.recycle: RecycleView {
+                state: root.state;
+                pane: root.pane;
+                pane-active: root.active;
+            }
+            if root.state.kind == TabKind.archive: ArchiveView {
+                state: root.state;
+                pane: root.pane;
+                pane-active: root.active;
+            }
+            if root.state.kind == TabKind.home: HomeView {
+                pane: root.pane;
+            }
+            if root.state.kind == TabKind.search: SearchView {
+                state: root.state;
+                search: root.search;
+                pane: root.pane;
+                pane-active: root.active;
+            }
+            if root.state.kind == TabKind.storage: StorageView {
+                storage: root.storage;
+                pane: root.pane;
+            }
+            if root.state.kind == TabKind.duplicates: DuplicatesView {
+                dups: root.dups;
+                pane: root.pane;
+            }
+            if root.state.kind == TabKind.settings: SettingsView { }
+        }
+    }
+}

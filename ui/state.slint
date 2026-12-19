@@ -1,0 +1,753 @@
+// Data contract between the Slint UI and the Rust controller (src/app).
+// Everything here is plain data; behaviour lives in Rust and is reached
+// through the `Bridge` callbacks.
+
+export enum TabKind { home, folder, search, storage, duplicates, settings, recycle, archive }
+
+export struct TabInfo {
+    title: string,
+    path: string,
+    kind: TabKind,
+    active: bool,
+}
+
+export struct Crumb {
+    label: string,
+    path: string,
+    // Estimated width of this crumb plus all crumbs after it (set in Rust);
+    // used to hide leading crumbs when the path doesn't fit.
+    tail-width: length,
+}
+
+// One row of a file listing or search result. Produced lazily by
+// FileListModel::row_data in Rust, so only visible rows are formatted.
+export struct FileRow {
+    name: string,
+    kind-label: string,
+    size: string,
+    modified: string,
+    created: string,
+    folder: string,      // containing folder (search results)
+    snippet: string,     // content-match snippet (search results)
+    category: int,       // see Theme.category-color
+    thumb: image,        // thumbnail or system icon (may be empty)
+    is-dir: bool,
+    selected: bool,
+    dimmed: bool,        // hidden or cut
+    focused: bool,       // keyboard cursor
+    cloud: int,          // 0 not a cloud file, 1 online-only, 2 always kept on this device
+}
+
+export struct PaneState {
+    tabs: [TabInfo],
+    active-tab: int,
+    kind: TabKind,
+    title: string,
+    path: string,
+    crumbs: [Crumb],
+    can-back: bool,
+    can-forward: bool,
+    can-up: bool,
+    loading: bool,
+    message: string,        // error or empty-state message for folder views
+    message-is-error: bool,
+    files: [FileRow],
+    view: int,              // 0 details, 1 list, 2 grid
+    sort-col: int,          // 0 name, 1 modified, 2 type, 3 size, 4 created, 5 folder
+    sort-asc: bool,
+    count: int,
+    selected-count: int,
+    status: string,
+    filter: string,
+    focus-row: int,
+    renaming-row: int,
+    rename-text: string,
+    rename-sel: int,        // characters to pre-select (name without extension)
+    scroll-token: int,      // incremented when Rust wants focus-row scrolled into view
+}
+
+// ---- Home -----------------------------------------------------------------
+
+export struct PlaceItem {
+    label: string,
+    path: string,
+    kind: int,          // see Icons.for-place
+    detail: string,
+    usage: float,       // 0..1 for drives, -1 otherwise
+    warn: bool,         // drive nearly full
+}
+
+export struct RecentItem {
+    name: string,
+    path: string,
+    folder: string,
+    when: string,
+    category: int,
+    is-dir: bool,
+}
+
+export struct WorkspaceInfo {
+    name: string,
+    detail: string,
+}
+
+export global HomeData {
+    in property <[PlaceItem]> quick;
+    in property <[PlaceItem]> drives;
+    in property <[PlaceItem]> bookmarks;
+    in property <[RecentItem]> recent;
+    in property <[WorkspaceInfo]> workspaces;
+    in property <string> greeting: "Welcome back";
+    in property <int> recycle-count;
+    in property <string> recycle-size;
+}
+
+// ---- Search ---------------------------------------------------------------
+
+export struct SearchState {
+    query: string,
+    scope: string,
+    scope-index: int,       // 0 this folder & subfolders, 1 indexed locations
+    running: bool,
+    summary: string,
+    type-filter: int,       // 0 any, 1 folders, 2 images, 3 video, 4 audio, 5 documents, 6 code, 7 archives
+    size-filter: int,       // 0 any, 1 <1MB, 2 >1MB, 3 >100MB, 4 >1GB
+    date-filter: int,       // 0 any, 1 today, 2 7 days, 3 30 days, 4 this year, 5 older than a year
+    content: string,
+    use-regex: bool,
+    case-sensitive: bool,
+    include-hidden: bool,
+}
+
+// ---- Storage --------------------------------------------------------------
+
+export struct TreeTile {
+    x: float, y: float, w: float, h: float,   // relative 0..1
+    label: string,
+    size: string,
+    category: int,
+    is-dir: bool,
+    index: int,
+}
+
+export struct SizeRow {
+    name: string,
+    path: string,
+    size: string,
+    share: float,
+    detail: string,
+    category: int,
+    is-dir: bool,
+}
+
+export struct StorageState {
+    root: string,
+    crumbs: [Crumb],
+    running: bool,
+    progress: string,
+    total: string,
+    summary: string,
+    tiles: [TreeTile],
+    folders: [SizeRow],
+    files: [SizeRow],
+    types: [SizeRow],
+    side-tab: int,
+    drive-text: string,
+    drive-usage: float,
+    has-data: bool,
+}
+
+export struct DupFile {
+    path: string,
+    name: string,
+    folder: string,
+    modified: string,
+    marked: bool,
+}
+
+export struct DupGroup {
+    size: string,
+    count: int,
+    wasted: string,
+    files: [DupFile],
+}
+
+export struct DupState {
+    root: string,
+    running: bool,
+    status: string,
+    groups: [DupGroup],
+    marked-count: int,
+    marked-size: string,
+    has-data: bool,
+}
+
+export global PaneData {
+    in property <PaneState> left;
+    in property <PaneState> right;
+    in property <SearchState> left-search;
+    in property <SearchState> right-search;
+    in property <StorageState> left-storage;
+    in property <StorageState> right-storage;
+    in property <DupState> left-dups;
+    in property <DupState> right-dups;
+    in property <int> active-pane: 0;
+    in property <bool> split: false;
+    in property <[string]> completions;
+    in property <int> completion-pane: -1;
+}
+
+// ---- Preview --------------------------------------------------------------
+
+export struct MetaRow {
+    key: string,
+    value: string,
+}
+
+export struct CodeToken {
+    text: string,
+    kind: int,    // 0 plain, 1 keyword, 2 string, 3 comment, 4 number, 5 type, 6 punctuation, 7 heading/tag
+}
+
+export struct CodeLine {
+    number: int,
+    tokens: [CodeToken],
+}
+
+// A highlighted search match on a page.
+export struct MarkRect { x: length, y: length, w: length, h: length, current: bool }
+
+// One page of a document, placed in the scrolling area.
+export struct PageView {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    number: int,
+    image: image,       // empty until drawn
+    marks: [MarkRect],
+}
+
+// Spreadsheet cells at 100 %; scaled by PreviewData.text-zoom.
+export struct SheetCellView {
+    x: float, w: float, h: float,
+    text-w: float,      // room for the text, which may run over empty cells
+    text: string,
+    column: int,
+    align: int,         // 0 left, 1 centre, 2 right
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    wrap: bool,
+    size: float,
+    color: color,
+    fill: color,
+    top: color, right: color, bottom: color, left: color,
+}
+export struct Span2 { x: float, w: float }
+export struct SheetLine { number: int, height: float, cells: [SheetCellView], rules: [Span2] }
+export struct ColumnHead { x: float, w: float, name: string }
+
+export global PreviewData {
+    in property <int> kind;     // 0 none, 1 image, 2 text/hex, 4 thumbnail+meta, 5 folder, 6 multiple, 7 message, 8 sheet, 10 pages
+    // Picture and page zoom: 0 = fit to the pane, otherwise a scale (1 = 100 %).
+    in-out property <float> zoom: 0;
+    // Text/hex/sheet scale.
+    in-out property <float> text-zoom: 1;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> picture;
+    in property <[CodeLine]> lines;
+    in property <[MetaRow]> meta;
+    in property <bool> loading;
+    in property <string> message;
+    in property <string> notice;
+    in property <int> category;
+    in property <bool> can-calc-size;
+    // Pages
+    in property <[PageView]> pages;
+    in property <length> pages-height;
+    in property <length> pages-width;
+    in-out property <length> scroll-x;
+    // Sheets
+    in property <[ColumnHead]> columns;
+    in property <float> sheet-width;
+    in property <bool> sheet-grid: true;
+    in property <[SheetLine]> sheet-lines;
+    in property <[string]> sheets;
+    in property <int> sheet-index;
+    // Where we are: page, line or row
+    in property <string> unit: "Page";
+    in property <int> page;
+    in property <int> page-count;
+    in property <int> mark-row: -1;        // highlighted line or row
+    in property <int> mark-column: -1;
+    // Scrolling asked for by Rust
+    in property <length> jump-x;
+    in property <length> jump-y;
+    in property <int> jump-token;
+    in property <int> jump-row;
+    in property <int> row-token;
+    // Find and go to
+    in property <bool> searchable;
+    in-out property <bool> find-open;
+    in property <string> find-status;
+    in property <int> find-token;
+    in property <int> goto-token;
+    // 0 not offered, 1 offered, 2 working, 3 shown
+    in property <int> exact-state;
+    in property <bool> has-source;
+    in property <bool> source-shown;
+    // Keys pressed in the preview: "up", "down", "pageup", "pagedown", "home", "end"
+    in-out property <string> nav-key;
+    in-out property <int> nav-token;
+}
+
+// ---- Operations -----------------------------------------------------------
+
+export struct JobRow {
+    id: int,
+    title: string,
+    detail: string,
+    progress: float,     // 0..1, negative = indeterminate
+    state: int,          // 0 queued, 1 running, 2 paused, 3 done, 4 done with failures, 5 cancelled, 6 waiting for conflict, 7 failed
+    stats: string,
+    failures: [string],
+}
+
+export struct HistoryRow {
+    id: int,
+    when: string,
+    summary: string,
+    undoable: bool,
+    undone: bool,
+    note: string,
+}
+
+export global OpsData {
+    in property <[JobRow]> jobs;
+    in property <[HistoryRow]> history;
+    in property <int> active-count;
+    in property <string> summary;
+    in property <float> overall-progress: -1;
+    in-out property <bool> drawer-open;
+    in-out property <int> drawer-tab;   // 0 queue, 1 history
+}
+
+// ---- Dialogs and overlays -------------------------------------------------
+
+export struct RenamePreviewRow {
+    old: string,
+    new: string,
+    conflict: bool,
+    changed: bool,
+}
+
+export struct PaletteItem {
+    title: string,
+    detail: string,
+    shortcut: string,
+    id: string,
+    icon: int,     // 0 command, 1 folder, 2 workspace, 3 recent file
+}
+
+export struct MenuEntry {
+    id: string,
+    title: string,
+    shortcut: string,
+    enabled: bool,
+    separator: bool,
+    danger: bool,
+}
+
+export global Dialogs {
+    // Confirmation
+    in property <bool> confirm-visible;
+    in property <string> confirm-title;
+    in property <string> confirm-message;
+    in property <string> confirm-detail;
+    in property <string> confirm-ok;
+    in property <bool> confirm-danger;
+
+    // Single-line input (new folder, new file, save workspace, rename)
+    in property <bool> input-visible;
+    in property <string> input-title;
+    in property <string> input-label;
+    in-out property <string> input-value;
+    in property <string> input-error;
+    in property <string> input-ok;
+    in property <int> input-select-end: -1;
+
+    // Conflict prompt
+    in property <bool> conflict-visible;
+    in property <string> conflict-name;
+    in property <string> conflict-source;
+    in property <string> conflict-target;
+    in property <string> conflict-remaining;
+    in-out property <bool> conflict-apply-all;
+
+    // Batch rename
+    in property <bool> rename-visible;
+    in-out property <string> rename-find;
+    in-out property <string> rename-replace;
+    in-out property <string> rename-template: "{name}";
+    in-out property <bool> rename-regex;
+    in-out property <bool> rename-match-case;
+    in-out property <int> rename-case;      // 0 keep, 1 lower, 2 upper, 3 title
+    in-out property <int> rename-start: 1;
+    in property <[RenamePreviewRow]> rename-preview;
+    in property <string> rename-status;
+    in property <bool> rename-ok;
+
+    // Properties
+    in property <bool> props-visible;
+    in property <string> props-name;
+    in property <int> props-category;
+    in property <[MetaRow]> props-general;
+    in property <[MetaRow]> props-security;
+    in-out property <bool> props-readonly;
+    in-out property <bool> props-hidden;
+    in property <bool> props-can-edit-attrs;
+    in-out property <int> props-tab;
+
+    // Command palette
+    in property <bool> palette-visible;
+    in-out property <string> palette-query;
+    in property <[PaletteItem]> palette-items;
+    in-out property <int> palette-selected;
+
+    // Context menu
+    in property <bool> menu-visible;
+    in property <[MenuEntry]> menu-entries;
+    in property <length> menu-x;
+    in property <length> menu-y;
+
+    // Toast
+    in property <bool> toast-visible;
+    in property <string> toast-text;
+    in property <int> toast-kind;     // 0 info, 1 success, 2 warning, 3 error
+    in property <string> toast-action;
+
+    // Command runner
+    in property <bool> runner-visible;
+    in-out property <string> runner-command;
+    in property <string> runner-output;
+    in property <bool> runner-running;
+    in property <string> runner-cwd;
+
+    // Drag feedback
+    in property <string> drag-label;
+}
+
+// ---- Settings -------------------------------------------------------------
+
+// A colour theme in the gallery.
+export struct ThemeCard {
+    id: string,
+    name: string,
+    window: color,
+    surface: color,
+    text: color,
+    muted: color,
+    accent: color,
+    selected: bool,
+}
+
+export struct Swatch { name: string, value: color }
+
+// A shell offered by the built-in terminal.
+export struct ShellRow {
+    id: string,
+    name: string,
+    detail: string,
+    installed: bool,
+    custom: bool,
+    is-default: bool,
+}
+
+export struct ShortcutRow {
+    id: string,
+    title: string,
+    chord: string,
+    is-default: bool,
+    conflict: string,
+}
+
+export global Prefs {
+    in-out property <int> theme;              // 0 system, 1 light, 2 dark
+    in-out property <bool> compact;
+    // Personalize
+    in property <[ThemeCard]> dark-themes;
+    in property <[ThemeCard]> light-themes;
+    in property <[Swatch]> accents;
+    in property <string> accent-choice: "theme";   // "theme", a swatch number, or "#RRGGBB"
+    in property <color> theme-accent;
+    in property <[Swatch]> folder-colours;
+    in-out property <int> folder-colour;
+    in-out property <string> ui-font;              // empty: the system's
+    in property <[string]> fonts;
+    in property <[string]> mono-fonts;
+    in-out property <int> text-size: 13;
+    in-out property <int> corners: 1;              // 0 square, 1 rounded, 2 extra round
+    in-out property <string> wallpaper;            // picture path, empty for none
+    in-out property <float> wallpaper-strength: 0.2;
+    in property <bool> has-wallpaper;
+    in property <image> wallpaper-image;
+    in-out property <int> window-start;            // 0 maximised, 1 as last time, 2 normal window
+    in-out property <int> start-page;              // 0 last session, 1 Home, 2 a folder
+    in-out property <string> start-folder;
+    in-out property <string> user-name;            // shown in the greeting
+    in-out property <bool> sidebar-right;
+    in-out property <bool> side-quick: true;
+    in-out property <bool> side-drives: true;
+    in-out property <bool> side-workspaces: true;
+    in-out property <bool> side-tools: true;
+    in-out property <bool> home-quick: true;
+    in-out property <bool> home-drives: true;
+    in-out property <bool> home-recent: true;
+    in-out property <bool> home-workspaces: true;
+    in-out property <bool> home-tips: true;
+    in-out property <bool> show-statusbar: true;
+    // Opening Cairn from anywhere
+    in property <bool> hotkey-supported;
+    in-out property <string> global-hotkey;
+    in-out property <bool> replace-win-e;
+    in-out property <bool> recording-global;
+    // Terminal
+    in property <[ShellRow]> shells;
+    in property <[string]> term-schemes;
+    in-out property <int> term-scheme;
+    in-out property <float> terminal-font-size: 12.5;
+    in-out property <string> terminal-font;
+    in-out property <bool> system-icons;
+    in-out property <bool> gpu-rendering;
+    in-out property <bool> toolbar-labels: true;
+    in-out property <bool> show-hidden;
+    in-out property <bool> show-extensions: true;
+    in-out property <bool> confirm-recycle: false;
+    in-out property <int> conflict-policy;    // 0 ask, 1 keep both, 2 skip
+    in-out property <bool> restore-session: true;
+    in-out property <int> default-view;       // 0 details, 1 list, 2 grid
+    in-out property <bool> folders-first: true;
+    in-out property <bool> auto-folder-sizes: true;
+    in-out property <int> terminal;           // 0 Windows Terminal, 1 PowerShell, 2 Command Prompt, 3 custom
+    in-out property <string> terminal-custom;
+    in-out property <bool> previews-enabled: true;
+    in-out property <int> preview-limit-mb: 200;
+    in-out property <int> search-threads: 2;
+    in-out property <int> content-limit-mb: 20;
+    in property <[string]> index-roots;
+    in property <string> index-status;
+    in property <[ShortcutRow]> shortcuts;
+    in-out property <int> recording-index: -1;
+    in property <string> data-dir;
+    in property <string> version;
+    in-out property <int> section;
+    // Toolbar buttons that can be hidden
+    in-out property <bool> tb-new: true;
+    in-out property <bool> tb-clipboard: true;
+    in-out property <bool> tb-rename: true;
+    in-out property <bool> tb-delete: true;
+    in-out property <bool> tb-view: true;
+    in-out property <bool> tb-terminal: true;
+    in-out property <bool> tb-split: true;
+
+    public function changed-setting(key: string) { Bridge.setting-changed(key); }
+}
+
+// ---- Layout state (persisted) ---------------------------------------------
+
+export global LayoutData {
+    in-out property <length> sidebar-width: 232px;
+    in-out property <length> preview-width: 330px;
+    in-out property <float> split-ratio: 0.5;
+    in-out property <bool> sidebar-visible: true;
+    in-out property <bool> preview-visible: false;
+    in-out property <length> col-name: 320px;
+    in-out property <length> col-modified: 150px;
+    in-out property <length> col-type: 130px;
+    in-out property <length> col-size: 90px;
+    in-out property <length> col-created: 150px;
+    in-out property <length> col-folder: 260px;
+    in-out property <bool> show-created: false;
+    // Icon size in the grid view, and how many columns fit (set by the view).
+    in-out property <length> grid-icon: 72px;
+    in-out property <int> grid-cols: 6;
+}
+
+// ---- Callbacks into Rust --------------------------------------------------
+
+export global Bridge {
+    // Generic command dispatcher (toolbar, menus, palette, shortcuts).
+    callback command(id: string);
+    // Key handling: returns true when the key press was handled.
+    callback key-event(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
+    // Drop-down menus opened from the command bar ("new", "sort", "more", ...).
+    callback toolbar-menu(id: string, x: length, y: length);
+
+    // Navigation
+    callback navigate(pane: int, path: string);
+    callback navigate-new-tab(pane: int, path: string);
+    callback address-submitted(pane: int, text: string);
+    callback address-edited(pane: int, text: string);
+    callback go-back(pane: int);
+    callback go-forward(pane: int);
+    callback go-up(pane: int);
+    callback refresh(pane: int);
+    callback activate-pane(pane: int);
+    callback open-tool(pane: int, kind: TabKind);
+
+    // Tabs
+    callback tab-select(pane: int, index: int);
+    callback tab-close(pane: int, index: int);
+    callback tab-new(pane: int);
+
+    // File list
+    callback row-clicked(pane: int, row: int, ctrl: bool, shift: bool);
+    // Left button pressed on a row; can-drag: the press may start a drag.
+    callback row-pressed(pane: int, row: int, can-drag: bool);
+    callback row-activated(pane: int, row: int);
+    callback row-context(pane: int, row: int, x: length, y: length);
+    callback background-context(pane: int, x: length, y: length);
+    callback background-clicked(pane: int);
+    callback sort-by(pane: int, column: int);
+    callback set-view(pane: int, view: int);
+    callback icon-size-step(direction: int);
+    callback filter-changed(pane: int, text: string);
+    callback rename-commit(pane: int, text: string);
+    callback rename-cancel(pane: int);
+    callback lasso-begin(pane: int, additive: bool);
+    callback lasso-rows(pane: int, first: int, last: int);
+    callback lasso-grid(pane: int, row0: int, row1: int, col0: int, col1: int, cols: int);
+    callback lasso-end(pane: int);
+
+    // Drag and drop
+    pure callback drag-data(pane: int, row: int) -> data-transfer;
+    callback drop-action(pane: int, row: int, data: data-transfer) -> DragAction;
+    callback dropped(pane: int, row: int, data: data-transfer) -> DragAction;
+    callback drop-on-path(path: string, data: data-transfer) -> DragAction;
+    callback drop-path-action(path: string, data: data-transfer) -> DragAction;
+    callback drag-ended();
+
+    // Sidebar and home
+    callback place-context(path: string, kind: string, x: length, y: length);
+    callback open-workspace(name: string);
+    callback open-recent(path: string);
+    callback analyze(path: string);
+
+    // Search
+    callback search-run(pane: int, state: SearchState);
+    callback search-stop(pane: int);
+
+    // Storage
+    callback storage-scan(pane: int, path: string);
+    callback storage-stop(pane: int);
+    callback storage-tile(pane: int, index: int);
+    callback storage-crumb(pane: int, path: string);
+    callback storage-side-tab(pane: int, tab: int);
+    callback storage-open(pane: int, path: string, is-dir: bool);
+    callback storage-tile-size(pane: int, width: length, height: length);
+
+    // Duplicates
+    callback dups-scan(pane: int, path: string);
+    callback dups-stop(pane: int);
+    callback dups-toggle(pane: int, group: int, file: int);
+    callback dups-mark(pane: int, mode: int);    // 0 none, 1 all but newest, 2 all but oldest
+    callback dups-open(path: string);
+    callback dups-delete(pane: int);
+
+    // Preview
+    callback preview-page(delta: int);
+    callback preview-calc-size();
+    callback preview-open();
+    callback preview-zoom-changed(old: float);
+    callback preview-zoom-step(direction: int);     // 1 in, -1 out, 0 fit
+    callback pages-view(width: length, height: length, y: length);
+    callback preview-goto(text: string);
+    callback preview-find(text: string);
+    callback preview-find-step(direction: int);
+    callback preview-find-close();
+    callback preview-sheet(index: int);
+    callback preview-toggle-source();
+    callback preview-exact();
+
+    // Operations
+    callback job-pause(id: int);
+    callback job-resume(id: int);
+    callback job-cancel(id: int);
+    callback job-retry(id: int);
+    callback jobs-clear-finished();
+    callback history-undo(id: int);
+
+    // Dialogs
+    callback confirm-result(ok: bool);
+    callback input-changed(text: string);
+    callback input-result(ok: bool, text: string);
+    callback conflict-result(choice: int);    // 0 skip, 1 keep both, 2 replace, 3 cancel job
+    callback rename-dialog-changed();
+    callback rename-dialog-result(ok: bool);
+    callback props-apply();
+    callback props-native();
+    callback props-close();
+    callback palette-changed(text: string);
+    callback palette-run(index: int);
+    callback palette-close();
+    callback menu-run(id: string);
+    callback menu-closed();
+    callback toast-action-clicked();
+    callback runner-run(command: string);
+    callback runner-stop();
+    callback runner-close();
+
+    // Settings
+    callback setting-changed(key: string);
+    callback choose-theme(id: string);
+    callback choose-accent(choice: string);
+    callback pick-wallpaper();
+    callback use-current-folder-as-start();
+    callback reset-personalization();
+    callback shell-action(action: string, id: string);
+    callback add-shell(name: string, command: string);
+    callback shortcut-record(index: int, chord: string);
+    callback shortcut-reset(index: int);
+    callback index-add();
+    callback index-remove(index: int);
+    callback index-rebuild();
+    callback index-drive();
+    callback open-data-dir();
+    callback layout-changed();
+}
+
+// Rubber-band (lasso) selection in progress. Coordinates are window-based.
+export global Lasso {
+    in-out property <bool> active;
+    in-out property <int> pane;
+    in-out property <length> x0;
+    in-out property <length> y0;
+    in-out property <length> x1;
+    in-out property <length> y1;
+    public function begin(pane: int, x: length, y: length, additive: bool) {
+        self.pane = pane;
+        self.x0 = x;
+        self.y0 = y;
+        self.x1 = x;
+        self.y1 = y;
+        self.active = true;
+        Bridge.lasso-begin(pane, additive);
+    }
+    public function finish() {
+        if self.active {
+            self.active = false;
+            Bridge.lasso-end(self.pane);
+        }
+    }
+}
+
+// Small UI-only state used to move keyboard focus back to the file list.
+export global FocusRequest {
+    in-out property <int> list-token;
+    in-out property <int> address-token;
+    in-out property <int> address-pane;
+    in-out property <int> filter-token;
+    in-out property <int> search-token;
+}

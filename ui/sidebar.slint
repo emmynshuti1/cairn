@@ -1,0 +1,175 @@
+// Sidebar: Home, Quick access, drives, workspaces and tools.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { TipArea } from "tooltip.slint";
+import { Icons } from "icons.slint";
+import { Glyph, SectionTitle, UsageBar } from "widgets.slint";
+import { HomeData, Bridge, PaneData, PlaceItem, TabKind, Prefs } from "state.slint";
+
+component SideItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <color> tint: Theme.text-muted;
+    in property <string> path;
+    in property <string> context-kind;
+    in property <bool> droppable: false;
+    in property <string> badge;
+    in property <string> hint;
+    callback activated();
+    callback activated-new-tab();
+    height: Theme.sidebar-row;
+    border-radius: 6px * Theme.corner-scale;
+    background: drop.has-drag ? Theme.selection-strong : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { activated(); }
+    drop := DropArea {
+        enabled: root.droppable;
+        can-drop(e) => { return Bridge.drop-path-action(root.path, e.data); }
+        dropped(e) => { return Bridge.drop-on-path(root.path, e.data); }
+        touch := TipArea {
+            tip: root.hint != "" ? root.hint : root.path != "" ? root.path : root.label;
+            mouse-cursor: pointer;
+            clicked => { root.activated(); }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.middle { root.activated-new-tab(); }
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && root.context-kind != "" {
+                    Bridge.place-context(root.path, root.context-kind, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 10px;
+        Glyph { source: root.icon; y: (parent.height - self.height) / 2; tint: root.tint; }
+        Text { text: root.label; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; font-size: Theme.font-body; }
+        if root.badge != "": Rectangle {
+            width: max(20px, bt.preferred-width + 10px);
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 9px;
+            background: Theme.accent;
+            bt := Text { text: root.badge; color: Theme.on-accent; font-size: 11px; font-weight: 600; }
+        }
+    }
+}
+
+component DriveItem inherits Rectangle {
+    in property <PlaceItem> item;
+    height: Theme.compact ? 40px : 46px;
+    border-radius: 6px * Theme.corner-scale;
+    background: drop.has-drag ? Theme.selection-strong : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: item.label + ", " + item.detail;
+    drop := DropArea {
+        can-drop(e) => { return Bridge.drop-path-action(root.item.path, e.data); }
+        dropped(e) => { return Bridge.drop-on-path(root.item.path, e.data); }
+        touch := TipArea {
+            tip: root.item.label + "\n" + root.item.detail;
+            mouse-cursor: pointer;
+            clicked => { Bridge.navigate(PaneData.active-pane, root.item.path); }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.middle { Bridge.navigate-new-tab(PaneData.active-pane, root.item.path); }
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                    Bridge.place-context(root.item.path, "drive", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Glyph { source: Icons.for-place(root.item.kind); y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            HorizontalLayout {
+                Text { text: root.item.label; color: Theme.text; overflow: elide; horizontal-stretch: 1; font-size: Theme.font-body; }
+            }
+            if root.item.usage >= 0: UsageBar { value: root.item.usage; warn: root.item.warn; height: 4px; }
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <int> ops-count;
+    background: Theme.sidebar;
+    VerticalLayout {
+        // Brand
+        HorizontalLayout {
+            height: 50px;
+            padding-left: 16px;
+            padding-right: 12px;
+            spacing: 10px;
+            Image { source: Icons.cairn; width: 24px; height: 24px; y: (parent.height - self.height) / 2; }
+            Text { text: "Cairn"; color: Theme.text; font-size: 17px; font-weight: 700; vertical-alignment: center; letter-spacing: 0.3px; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            content-height: items.preferred-height;
+            content-width: self.visible-width;
+            items := VerticalLayout {
+                width: parent.visible-width;
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-bottom: 12px;
+                spacing: 1px;
+                alignment: start;
+                SideItem {
+                    label: "Home";
+                    icon: Icons.home;
+                    tint: Theme.accent;
+                    activated => { Bridge.open-tool(PaneData.active-pane, TabKind.home); }
+                }
+                if Prefs.side-quick: Rectangle { height: 10px; }
+                if Prefs.side-quick: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "QUICK ACCESS"; } }
+                for q in Prefs.side-quick ? HomeData.quick : []: SideItem {
+                    label: q.label;
+                    icon: Icons.for-place(q.kind);
+                    tint: Theme.category-color(0);
+                    path: q.path;
+                    context-kind: "quick";
+                    droppable: true;
+                    activated => { Bridge.navigate(PaneData.active-pane, q.path); }
+                    activated-new-tab => { Bridge.navigate-new-tab(PaneData.active-pane, q.path); }
+                }
+                if Prefs.side-drives: Rectangle { height: 10px; }
+                if Prefs.side-drives: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "DRIVES"; } }
+                for d in Prefs.side-drives ? HomeData.drives : []: DriveItem { item: d; }
+                if Prefs.side-workspaces && HomeData.workspaces.length > 0: Rectangle { height: 10px; }
+                if Prefs.side-workspaces && HomeData.workspaces.length > 0: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "WORKSPACES"; } }
+                for w in Prefs.side-workspaces ? HomeData.workspaces : []: SideItem {
+                    label: w.name;
+                    icon: Icons.workspace;
+                    path: w.name;
+                    context-kind: "workspace";
+                    activated => { Bridge.open-workspace(w.name); }
+                }
+                Rectangle { height: 10px; }
+                if Prefs.side-tools: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "TOOLS"; } }
+                if Prefs.side-tools: SideItem { label: "Search"; hint: "Search this folder and its subfolders (Ctrl+F)"; icon: Icons.search; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.search); } }
+                if Prefs.side-tools: SideItem { label: "Storage"; hint: "See what's using space in a folder or drive"; icon: Icons.storage; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.storage); } }
+                if Prefs.side-tools: SideItem { label: "Duplicates"; hint: "Find files with identical contents"; icon: Icons.duplicates; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.duplicates); } }
+                if Prefs.side-tools: SideItem {
+                    label: "Recycle Bin";
+                    hint: "Restore or permanently delete items you deleted";
+                    icon: Icons.trash;
+                    badge: HomeData.recycle-count > 0 ? HomeData.recycle-count : "";
+                    activated => { Bridge.open-tool(PaneData.active-pane, TabKind.recycle); }
+                }
+                if Prefs.side-tools: SideItem {
+                    label: "Operations";
+                    icon: Icons.operations;
+                    badge: root.ops-count > 0 ? root.ops-count : "";
+                    activated => { Bridge.command("toggle-operations"); }
+                }
+                SideItem { label: "Settings"; hint: "Settings (Ctrl+,)"; icon: Icons.settings; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.settings); } }
+            }
+        }
+    }
+}

@@ -1,0 +1,943 @@
+// File browsing views: Details, List and Grid. Used for folder tabs and
+// search results. Rows come from a lazy Rust model (FileListModel).
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { TipArea } from "tooltip.slint";
+import { Icons } from "icons.slint";
+import { Glyph, Field, Spinner, EmptyState } from "widgets.slint";
+import { FileRow, PaneState, Bridge, LayoutData, Prefs, FocusRequest, Dialogs, Lasso } from "state.slint";
+
+// The small arrow that marks a shortcut, as in File Explorer.
+component ShortcutBadge inherits Rectangle {
+    in property <length> size;
+    width: size;
+    height: size;
+    border-radius: size * 0.18;
+    background: #FFFFFF;
+    border-width: 1px;
+    border-color: #00000040;
+    Image {
+        source: Icons.shortcut-arrow;
+        width: root.size * 0.86;
+        height: self.width;
+        colorize: #1473C8;
+    }
+}
+
+// Icon or thumbnail for a row.
+component FileIcon inherits Rectangle {
+    in property <FileRow> item;
+    in property <length> size: 18px;
+    width: size;
+    height: size;
+    if root.item.thumb.width > 0: Image {
+        source: root.item.thumb;
+        width: root.size;
+        height: root.size;
+        image-fit: contain;
+        opacity: root.item.dimmed ? 0.5 : 1.0;
+    }
+    if root.item.thumb.width == 0: Glyph {
+        source: Icons.for-category(root.item.category);
+        width: root.size;
+        height: root.size;
+        tint: Theme.category-color(root.item.category).with-alpha(root.item.dimmed ? 0.5 : 1.0);
+    }
+    if root.item.category == 15: ShortcutBadge {
+        size: max(8px, root.size * 0.48);
+        x: -1px;
+        y: parent.height - self.height + 1px;
+    }
+}
+
+// Inline rename editor shown in place of the name.
+component RenameEditor inherits Field {
+    in property <int> pane;
+    in property <int> sel;
+    height: Theme.row-height - 4px;
+    clearable: false;
+    init => {
+        self.focus-input();
+        if self.sel > 0 { self.set-selection(0, self.sel); }
+    }
+    accepted(t) => { Bridge.rename-commit(pane, t); FocusRequest.list-token += 1; }
+    escape => { Bridge.rename-cancel(pane); FocusRequest.list-token += 1; }
+    changed has-focus => {
+        if !self.has-focus { Bridge.rename-commit(pane, self.text); }
+    }
+}
+
+// Shared pointer handling for rows and tiles: selection on press, deferred
+// single-selection on click, double-click to open, right-click for the menu,
+// middle-click to open folders in a new tab.
+component RowTouch inherits TipArea {
+    in property <int> pane;
+    in property <int> idx;
+    in property <bool> selected;
+    in property <bool> is-dir;
+    // Dragging from here draws a selection rectangle instead of moving files.
+    in property <bool> lasso-ok;
+    in property <length> name-limit: 100000px;
+    out property <bool> press-in-name: true;
+    // Ctrl+wheel changes the icon size.
+    scroll-event(e) => {
+        if e.modifiers.control && e.delta-y != 0 {
+            Bridge.icon-size-step(e.delta-y > 0 ? 1 : -1);
+            return accept;
+        }
+        return reject;
+    }
+    property <bool> handled-down;
+    property <bool> lassoing;
+    property <bool> additive;
+    moved => {
+        if root.lasso-ok && self.pressed {
+            if !root.lassoing && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
+                root.lassoing = true;
+                Lasso.begin(root.pane, self.absolute-position.x + self.pressed-x, self.absolute-position.y + self.pressed-y, root.additive);
+            }
+            if root.lassoing {
+                Lasso.x1 = self.absolute-position.x + self.mouse-x;
+                Lasso.y1 = self.absolute-position.y + self.mouse-y;
+            }
+        }
+    }
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+            root.additive = e.modifiers.control;
+            root.lassoing = false;
+            root.press-in-name = self.mouse-x < root.name-limit;
+            Bridge.row-pressed(root.pane, root.idx, root.press-in-name);
+        }
+        if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.lassoing {
+            root.lassoing = false;
+            root.handled-down = true;
+            Lasso.finish();
+        }
+        if e.kind == PointerEventKind.down {
+            if e.button == PointerEventButton.left {
+                Bridge.activate-pane(pane);
+                FocusRequest.list-token += 1;
+                if !selected || e.modifiers.control || e.modifiers.shift {
+                    Bridge.row-clicked(pane, idx, e.modifiers.control, e.modifiers.shift);
+                    handled-down = true;
+                } else {
+                    handled-down = false;
+                }
+            } else if e.button == PointerEventButton.right {
+                Bridge.activate-pane(pane);
+                if !selected { Bridge.row-clicked(pane, idx, false, false); }
+            }
+        } else if e.kind == PointerEventKind.up {
+            if e.button == PointerEventButton.right {
+                Bridge.row-context(pane, idx, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            } else if e.button == PointerEventButton.middle && is-dir {
+                Bridge.command("open-new-tab");
+            }
+        }
+    }
+    clicked => {
+        if !handled-down { Bridge.row-clicked(pane, idx, false, false); }
+        handled-down = false;
+    }
+    double-clicked => { Bridge.row-activated(pane, idx); }
+}
+
+// Wraps a row/tile with drag source and (for folders) drop target behaviour.
+component DragDropRow inherits Rectangle {
+    in property <int> pane;
+    in property <int> idx;
+    in property <FileRow> item;
+    in property <bool> drag-enabled: true;
+    out property <bool> drop-hover: drop.has-drag;
+    DragArea {
+        enabled: root.drag-enabled;
+        allow-move: true;
+        allow-copy: true;
+        data: Bridge.drag-data(root.pane, root.idx);
+        drag-finished(a) => { Bridge.drag-ended(); }
+        drop := DropArea {
+            enabled: root.item.is-dir;
+            can-drop(e) => { return Bridge.drop-action(root.pane, root.idx, e.data); }
+            dropped(e) => { return Bridge.dropped(root.pane, root.idx, e.data); }
+            @children
+        }
+    }
+}
+
+component DetailRow inherits Rectangle {
+    in property <FileRow> item;
+    in property <int> idx;
+    in property <int> pane;
+    in property <bool> search-mode;
+    in property <bool> pane-active;
+    in property <bool> renaming;
+    in property <string> rename-text;
+    in property <int> rename-sel;
+    height: Theme.row-height;
+    accessible-role: list-item;
+    accessible-label: item.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: item.selected;
+    accessible-description: item.kind-label + ", " + item.size + ", modified " + item.modified;
+
+    // Follows the pointer while hovering and is frozen while the button is
+    // down, so a drag that starts in the Name column stays a file drag.
+    property <bool> in-name: touch.pressed ? touch.press-in-name : touch.mouse-x < LayoutData.col-name + 12px;
+    dd := DragDropRow {
+        pane: root.pane;
+        idx: root.idx;
+        item: root.item;
+        drag-enabled: root.in-name;
+        Rectangle {
+            x: 4px;
+            width: parent.width - 8px;
+            border-radius: 4px * Theme.corner-scale;
+            background: dd.drop-hover ? Theme.selection-strong
+                : root.item.selected ? (root.pane-active ? Theme.selection : Theme.selection.with-alpha(0.12))
+                : touch.has-hover ? Theme.hover : transparent;
+            border-width: root.item.focused || dd.drop-hover ? 1px : 0px;
+            border-color: dd.drop-hover ? Theme.accent : root.pane-active ? Theme.accent.with-alpha(0.7) : Theme.border-strong;
+        }
+        touch := RowTouch {
+            pane: root.pane;
+            idx: root.idx;
+            selected: root.item.selected;
+            is-dir: root.item.is-dir;
+            lasso-ok: !root.in-name && !root.renaming;
+            name-limit: LayoutData.col-name + 12px;
+            tip: root.item.name + "\n" + root.item.kind-label + (root.item.size != "" ? " · " + root.item.size : "") + "\nModified " + root.item.modified + (root.item.folder != "" ? "\n" + root.item.folder : "");
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 0px;
+            // Name column
+            HorizontalLayout {
+                width: LayoutData.col-name - (root.idx < 0 ? 0px : 12px);
+                spacing: 8px;
+                padding-right: 8px;
+                FileIcon {
+                    item: root.item;
+                    y: (parent.height - self.height) / 2;
+                }
+                if !root.renaming: VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.item.name;
+                            color: root.item.dimmed ? Theme.text-muted : Theme.text;
+                            font-size: Theme.font-body;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if root.item.cloud > 0: Image {
+                            source: root.item.cloud == 1 ? Icons.cloud : Icons.cloud-check;
+                            colorize: root.item.cloud == 1 ? #3B82C4 : #2E9E5B;
+                            width: 14px;
+                            height: 14px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                    if root.search-mode && root.item.snippet != "" && !Theme.compact: Text {
+                        text: root.item.snippet;
+                        color: Theme.text-faint;
+                        font-size: Theme.font-small - 1px;
+                        overflow: elide;
+                    }
+                }
+                if root.renaming: RenameEditor {
+                    pane: root.pane;
+                    sel: root.rename-sel;
+                    text: root.rename-text;
+                    y: 2px;
+                }
+            }
+            if root.search-mode: Text {
+                width: LayoutData.col-folder;
+                text: root.item.folder;
+                color: Theme.text-muted;
+                font-size: Theme.font-small + 0.5px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if !root.search-mode: Text {
+                width: LayoutData.col-modified;
+                text: root.item.modified;
+                color: Theme.text-muted;
+                font-size: Theme.font-small + 0.5px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if !root.search-mode: Text {
+                width: LayoutData.col-type;
+                text: root.item.kind-label;
+                color: Theme.text-muted;
+                font-size: Theme.font-small + 0.5px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Text {
+                width: LayoutData.col-size;
+                text: root.item.size;
+                color: Theme.text-muted;
+                font-size: Theme.font-small + 0.5px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            Rectangle { width: 16px; }
+            if root.search-mode: Text {
+                width: LayoutData.col-modified;
+                text: root.item.modified;
+                color: Theme.text-muted;
+                font-size: Theme.font-small + 0.5px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if !root.search-mode && LayoutData.show-created: Text {
+                width: LayoutData.col-created;
+                text: root.item.created;
+                color: Theme.text-muted;
+                font-size: Theme.font-small + 0.5px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Rectangle { }
+        }
+    }
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> title;
+    in property <int> column;
+    in property <int> pane;
+    in property <bool> sorted;
+    in property <bool> asc;
+    in property <bool> right-align;
+    in-out property <length> col-width;
+    in property <bool> resizable: true;
+    width: col-width;
+    accessible-role: button;
+    accessible-label: "Sort by " + title;
+    touch := TipArea {
+        tip: "Sort by " + root.title.to-lowercase() + " — click again to reverse; drag the edge to resize";
+        mouse-cursor: pointer;
+        clicked => { Bridge.sort-by(root.pane, root.column); }
+    }
+    Rectangle {
+        background: touch.has-hover ? Theme.hover : transparent;
+        border-radius: 4px * Theme.corner-scale;
+    }
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 8px;
+        spacing: 4px;
+        alignment: root.right-align ? end : start;
+        Text {
+            text: root.title;
+            color: root.sorted ? Theme.text : Theme.text-muted;
+            font-size: Theme.font-small;
+            font-weight: root.sorted ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.sorted: Glyph {
+            source: root.asc ? Icons.up : Icons.down;
+            width: 11px;
+            height: 11px;
+            y: (parent.height - self.height) / 2;
+            tint: Theme.accent;
+        }
+    }
+    if root.resizable: Rectangle {
+        x: parent.width - 4px;
+        width: 8px;
+        Rectangle {
+            width: 1px;
+            height: 14px;
+            background: drag.has-hover || drag.pressed ? Theme.accent : Theme.border;
+        }
+        drag := TouchArea {
+            mouse-cursor: col-resize;
+            property <length> start-width;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down { start-width = root.col-width; }
+                if e.kind == PointerEventKind.up { Bridge.layout-changed(); }
+            }
+            moved => {
+                root.col-width = clamp(start-width + self.mouse-x - self.pressed-x, 60px, 900px);
+            }
+        }
+    }
+}
+
+component DetailsHeader inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    in property <bool> search-mode;
+    in property <bool> recycle-mode;
+    height: 28px;
+    background: Theme.surface;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        HeaderCell {
+            title: "Name";
+            column: 0;
+            pane: root.pane;
+            sorted: root.state.sort-col == 0;
+            asc: root.state.sort-asc;
+            col-width <=> LayoutData.col-name;
+        }
+        if root.search-mode: HeaderCell {
+            title: root.recycle-mode ? "Original location" : "Folder";
+            column: 5;
+            pane: root.pane;
+            sorted: root.state.sort-col == 5;
+            asc: root.state.sort-asc;
+            col-width <=> LayoutData.col-folder;
+        }
+        if !root.search-mode: HeaderCell {
+            title: "Date modified";
+            column: 1;
+            pane: root.pane;
+            sorted: root.state.sort-col == 1;
+            asc: root.state.sort-asc;
+            col-width <=> LayoutData.col-modified;
+        }
+        if !root.search-mode: HeaderCell {
+            title: "Type";
+            column: 2;
+            pane: root.pane;
+            sorted: root.state.sort-col == 2;
+            asc: root.state.sort-asc;
+            col-width <=> LayoutData.col-type;
+        }
+        HeaderCell {
+            title: "Size";
+            column: 3;
+            pane: root.pane;
+            right-align: true;
+            sorted: root.state.sort-col == 3;
+            asc: root.state.sort-asc;
+            col-width <=> LayoutData.col-size;
+        }
+        Rectangle { width: 16px; }
+        if root.search-mode: HeaderCell {
+            title: root.recycle-mode ? "Date deleted" : "Date modified";
+            column: 1;
+            pane: root.pane;
+            sorted: root.state.sort-col == 1;
+            asc: root.state.sort-asc;
+            col-width <=> LayoutData.col-modified;
+        }
+        if !root.search-mode && LayoutData.show-created: HeaderCell {
+            title: "Date created";
+            column: 4;
+            pane: root.pane;
+            sorted: root.state.sort-col == 4;
+            asc: root.state.sort-asc;
+            col-width <=> LayoutData.col-created;
+        }
+        Rectangle { }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+component ListRow inherits Rectangle {
+    in property <FileRow> item;
+    in property <int> idx;
+    in property <int> pane;
+    in property <bool> pane-active;
+    in property <bool> renaming;
+    in property <string> rename-text;
+    in property <int> rename-sel;
+    height: Theme.compact ? 22px : 26px;
+    accessible-role: list-item;
+    accessible-label: item.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: item.selected;
+    dd := DragDropRow {
+        pane: root.pane;
+        idx: root.idx;
+        item: root.item;
+        Rectangle {
+            x: 4px;
+            width: parent.width - 8px;
+            border-radius: 4px * Theme.corner-scale;
+            background: dd.drop-hover ? Theme.selection-strong
+                : root.item.selected ? (root.pane-active ? Theme.selection : Theme.selection.with-alpha(0.12))
+                : touch.has-hover ? Theme.hover : transparent;
+            border-width: root.item.focused || dd.drop-hover ? 1px : 0px;
+            border-color: Theme.accent.with-alpha(0.7);
+        }
+        touch := RowTouch {
+            pane: root.pane;
+            idx: root.idx;
+            selected: root.item.selected;
+            is-dir: root.item.is-dir;
+            tip: root.item.name + "\n" + root.item.kind-label + (root.item.size != "" ? " · " + root.item.size : "") + "\nModified " + root.item.modified + (root.item.folder != "" ? "\n" + root.item.folder : "");
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 16px;
+            spacing: 8px;
+            FileIcon {
+                item: root.item;
+                size: 16px;
+                y: (parent.height - self.height) / 2;
+            }
+            if !root.renaming: Text {
+                text: root.item.name;
+                color: root.item.dimmed ? Theme.text-muted : Theme.text;
+                font-size: Theme.font-body;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.renaming: RenameEditor {
+                pane: root.pane;
+                sel: root.rename-sel;
+                text: root.rename-text;
+                y: 1px;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.item.is-dir ? root.item.modified : root.item.size + "  ·  " + root.item.modified;
+                color: Theme.text-faint;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+            }
+        }
+    }
+}
+
+component GridTile inherits Rectangle {
+    in property <FileRow> item;
+    in property <int> idx;
+    in property <int> pane;
+    in property <bool> pane-active;
+    in property <bool> renaming;
+    in property <string> rename-text;
+    in property <int> rename-sel;
+    accessible-role: list-item;
+    accessible-label: item.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: item.selected;
+    dd := DragDropRow {
+        pane: root.pane;
+        idx: root.idx;
+        item: root.item;
+        Rectangle {
+            x: 3px;
+            y: 3px;
+            width: parent.width - 6px;
+            height: parent.height - 6px;
+            border-radius: 8px * Theme.corner-scale;
+            background: dd.drop-hover ? Theme.selection-strong
+                : root.item.selected ? (root.pane-active ? Theme.selection : Theme.selection.with-alpha(0.12))
+                : touch.has-hover ? Theme.hover : transparent;
+            border-width: root.item.focused || dd.drop-hover ? 1px : 0px;
+            border-color: Theme.accent.with-alpha(0.7);
+        }
+        touch := RowTouch {
+            pane: root.pane;
+            idx: root.idx;
+            selected: root.item.selected;
+            is-dir: root.item.is-dir;
+            tip: root.item.name + "\n" + root.item.kind-label + (root.item.size != "" ? " · " + root.item.size : "") + "\nModified " + root.item.modified + (root.item.folder != "" ? "\n" + root.item.folder : "");
+        }
+        VerticalLayout {
+            padding: 8px;
+            padding-top: 10px;
+            spacing: 6px;
+            Rectangle {
+                height: LayoutData.grid-icon;
+                property <length> art: min(LayoutData.grid-icon, self.width);
+                if root.item.thumb.width > 0: Rectangle {
+                    width: min(parent.width, parent.height * 1.3);
+                    height: parent.height;
+                    border-radius: 4px * Theme.corner-scale;
+                    clip: true;
+                    Image {
+                        source: root.item.thumb;
+                        width: parent.width;
+                        height: parent.height;
+                        image-fit: contain;
+                        opacity: root.item.dimmed ? 0.5 : 1.0;
+                    }
+                }
+                if root.item.thumb.width == 0: Glyph {
+                    source: Icons.for-category(root.item.category);
+                    width: parent.art * 0.78;
+                    height: self.width;
+                    tint: Theme.category-color(root.item.category).with-alpha(root.item.dimmed ? 0.5 : 1.0);
+                }
+                if root.item.category == 15: ShortcutBadge {
+                    size: clamp(parent.art * 0.26, 14px, 32px);
+                    x: (parent.width - parent.art) / 2;
+                    y: parent.height - self.height;
+                }
+            }
+            if !root.renaming: Text {
+                text: root.item.name;
+                color: root.item.dimmed ? Theme.text-muted : Theme.text;
+                font-size: Theme.font-small + 0.5px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 50px;
+            }
+            if root.renaming: RenameEditor {
+                pane: root.pane;
+                sel: root.rename-sel;
+                text: root.rename-text;
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}
+
+// Empty space below the rows: click clears the selection, right-click opens
+// the folder menu, and dragging draws a selection rectangle.
+component EmptyAreaTouch inherits Rectangle {
+    in property <int> pane;
+    in property <length> top;
+    if root.top < root.height: TouchArea {
+        y: root.top;
+        height: root.height - root.top;
+        property <bool> lassoing;
+        property <bool> additive;
+        // Ctrl+wheel changes the icon size.
+        scroll-event(e) => {
+            if e.modifiers.control && e.delta-y != 0 {
+                Bridge.icon-size-step(e.delta-y > 0 ? 1 : -1);
+                return accept;
+            }
+            return reject;
+        }
+        moved => {
+            if self.pressed {
+                if !self.lassoing && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
+                    self.lassoing = true;
+                    Lasso.begin(root.pane, self.absolute-position.x + self.pressed-x, self.absolute-position.y + self.pressed-y, self.additive);
+                }
+                if self.lassoing {
+                    Lasso.x1 = self.absolute-position.x + self.mouse-x;
+                    Lasso.y1 = self.absolute-position.y + self.mouse-y;
+                }
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                Bridge.activate-pane(root.pane);
+                FocusRequest.list-token += 1;
+                self.lassoing = false;
+                self.additive = e.modifiers.control;
+            }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                if self.lassoing {
+                    self.lassoing = false;
+                    Lasso.finish();
+                } else if !e.modifiers.control {
+                    Bridge.background-clicked(root.pane);
+                }
+            }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                Bridge.background-context(root.pane, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+// Thin strip at the top or bottom edge of a list: hovering it with dragged
+// files scrolls the list (dropping there drops into the current folder).
+component EdgeScroller inherits Rectangle {
+    in property <int> pane;
+    in property <int> direction;     // -1 up, +1 down
+    callback scroll-by(delta: length);
+    height: 28px;
+    drop := DropArea {
+        can-drop(e) => { return DragAction.move; }
+        dropped(e) => { return Bridge.dropped(root.pane, -1, e.data); }
+    }
+    Timer {
+        interval: 30ms;
+        running: drop.has-drag;
+        triggered => { root.scroll-by(root.direction * 14px); }
+    }
+}
+
+// Details and List views: header (details only, scrolls sideways with the
+// rows), virtualised rows, keyboard scrolling, drag auto-scroll and lasso.
+component RowsView inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    in property <bool> search-mode;
+    in property <bool> recycle-mode;
+    in property <bool> pane-active;
+    property <length> row-h: state.view == 0 ? Theme.row-height : (Theme.compact ? 22px : 26px);
+    property <int> token: state.scroll-token;
+    property <length> header-h: state.view == 0 ? 28px : 0px;
+    // Total width of the visible columns (details view scrolls sideways when wider).
+    property <length> columns-w: 24px + LayoutData.col-name + LayoutData.col-size + 16px
+        + (root.search-mode ? LayoutData.col-folder + LayoutData.col-modified
+            : LayoutData.col-modified + LayoutData.col-type + (LayoutData.show-created ? LayoutData.col-created : 0px));
+
+    function scroll-by(delta: length) {
+        list.content-y = max(min(0px, list.content-y - delta), min(0px, list.visible-height - list.content-height));
+    }
+
+    changed token => {
+        if state.focus-row < 0 { return; }
+        let top = state.focus-row * row-h;
+        if top < -list.content-y {
+            list.content-y = -top;
+        } else if top + row-h > -list.content-y + list.visible-height {
+            list.content-y = -(top + row-h - list.visible-height);
+        }
+    }
+
+    // ---- lasso ------------------------------------------------------------
+    property <bool> mine: Lasso.active && Lasso.pane == root.pane;
+    property <length> start-vy;
+    changed mine => { if self.mine { self.start-vy = list.content-y; } }
+    property <length> list-top: list.absolute-position.y;
+    // Band edges in content coordinates (stable while scrolling).
+    property <length> c0: Lasso.y0 - root.list-top - root.start-vy;
+    property <length> c1: Lasso.y1 - root.list-top - list.content-y;
+    property <int> first-row: max(0, floor(min(c0, c1) / row-h));
+    property <int> last-row: min(state.files.length - 1, floor(max(c0, c1) / row-h));
+    property <int> range-key: mine ? first-row * 1000003 + last-row : -1;
+    changed range-key => {
+        if self.mine { Bridge.lasso-rows(root.pane, self.first-row, self.last-row); }
+    }
+    Timer {
+        interval: 30ms;
+        running: root.mine && (Lasso.y1 < root.list-top + 18px || Lasso.y1 > root.list-top + list.height - 18px);
+        triggered => {
+            root.scroll-by(Lasso.y1 < root.list-top + 18px ? -16px : 16px);
+        }
+    }
+
+    VerticalLayout {
+        if root.state.view == 0: Rectangle {
+            height: 28px;
+            clip: true;
+            background: Theme.surface;
+            DetailsHeader {
+                x: list.content-x;
+                width: max(parent.width, root.columns-w);
+                state: root.state;
+                pane: root.pane;
+                search-mode: root.search-mode;
+                recycle-mode: root.recycle-mode;
+            }
+        }
+        Rectangle {
+            list := ListView {
+                content-width: max(self.visible-width, root.state.view == 0 ? root.columns-w : 0px);
+                for row[i] in root.state.files: Rectangle {
+                    height: root.row-h;
+                    if root.state.view == 0: DetailRow {
+                        item: row;
+                        idx: i;
+                        pane: root.pane;
+                        search-mode: root.search-mode;
+                        pane-active: root.pane-active;
+                        renaming: root.state.renaming-row == i;
+                        rename-text: root.state.rename-text;
+                        rename-sel: root.state.rename-sel;
+                    }
+                    if root.state.view != 0: ListRow {
+                        item: row;
+                        idx: i;
+                        pane: root.pane;
+                        pane-active: root.pane-active;
+                        renaming: root.state.renaming-row == i;
+                        rename-text: root.state.rename-text;
+                        rename-sel: root.state.rename-sel;
+                    }
+                }
+            }
+            EmptyAreaTouch {
+                pane: root.pane;
+                height: list.visible-height;
+                top: max(0px, root.state.files.length * root.row-h + list.content-y);
+            }
+            EdgeScroller {
+                y: 0;
+                pane: root.pane;
+                direction: -1;
+                scroll-by(d) => { root.scroll-by(d); }
+            }
+            EdgeScroller {
+                y: parent.height - self.height;
+                pane: root.pane;
+                direction: 1;
+                scroll-by(d) => { root.scroll-by(d); }
+            }
+            if root.mine: Rectangle {
+                property <length> top-y: min(root.c0 + list.content-y, root.c1 + list.content-y);
+                x: min(Lasso.x0, Lasso.x1) - root.absolute-position.x;
+                width: abs(Lasso.x1 - Lasso.x0);
+                y: top-y;
+                height: abs(root.c1 - root.c0);
+                background: Theme.accent.with-alpha(0.14);
+                border-width: 1px;
+                border-color: Theme.accent;
+            }
+        }
+    }
+}
+
+component GridView inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    in property <bool> pane-active;
+    property <length> tile-w: max(Theme.compact ? 92px : 112px, LayoutData.grid-icon + (Theme.compact ? 30px : 46px));
+    property <length> tile-h: LayoutData.grid-icon + (Theme.compact ? 70px : 80px);
+    property <int> cols: max(1, floor((self.width - 12px) / tile-w));
+    changed cols => { LayoutData.grid-cols = self.cols; }
+    init => { LayoutData.grid-cols = self.cols; }
+    property <int> token: state.scroll-token;
+
+    function scroll-by(delta: length) {
+        list.content-y = max(min(0px, list.content-y - delta), min(0px, list.visible-height - list.content-height));
+    }
+
+    changed token => {
+        if state.focus-row < 0 { return; }
+        let top = floor(state.focus-row / cols) * tile-h;
+        if top < -list.content-y {
+            list.content-y = -top;
+        } else if top + tile-h > -list.content-y + list.visible-height {
+            list.content-y = -(top + tile-h - list.visible-height);
+        }
+    }
+
+    // ---- lasso ------------------------------------------------------------
+    property <bool> mine: Lasso.active && Lasso.pane == root.pane;
+    property <length> start-vy;
+    changed mine => { if self.mine { self.start-vy = list.content-y; } }
+    property <length> list-top: list.absolute-position.y;
+    property <length> left: list.absolute-position.x + 6px;
+    property <length> c0: Lasso.y0 - root.list-top - root.start-vy;
+    property <length> c1: Lasso.y1 - root.list-top - list.content-y;
+    property <int> r0: max(0, floor(min(c0, c1) / tile-h));
+    property <int> r1: floor(max(c0, c1) / tile-h);
+    property <int> k0: max(0, floor((min(Lasso.x0, Lasso.x1) - left) / tile-w));
+    property <int> k1: min(cols - 1, floor((max(Lasso.x0, Lasso.x1) - left) / tile-w));
+    property <int> range-key: mine ? ((r0 * 1009 + r1) * 1013 + k0) * 1019 + k1 : -1;
+    changed range-key => {
+        if self.mine { Bridge.lasso-grid(root.pane, self.r0, self.r1, self.k0, self.k1, root.cols); }
+    }
+    Timer {
+        interval: 30ms;
+        running: root.mine && (Lasso.y1 < root.list-top + 18px || Lasso.y1 > root.list-top + list.height - 18px);
+        triggered => { root.scroll-by(Lasso.y1 < root.list-top + 18px ? -16px : 16px); }
+    }
+
+    list := ListView {
+        for r in Math.ceil(root.state.files.length / root.cols): HorizontalLayout {
+            height: root.tile-h;
+            padding-left: 6px;
+            alignment: start;
+            for c in root.cols: GridTile {
+                width: root.tile-w;
+                visible: r * root.cols + c < root.state.files.length;
+                item: root.state.files[r * root.cols + c];
+                idx: r * root.cols + c;
+                pane: root.pane;
+                pane-active: root.pane-active;
+                renaming: root.state.renaming-row == r * root.cols + c;
+                rename-text: root.state.rename-text;
+                rename-sel: root.state.rename-sel;
+            }
+        }
+    }
+    EmptyAreaTouch {
+        pane: root.pane;
+        top: max(0px, Math.ceil(root.state.files.length / root.cols) * root.tile-h + list.content-y);
+    }
+    EdgeScroller {
+        y: 0;
+        pane: root.pane;
+        direction: -1;
+        scroll-by(d) => { root.scroll-by(d); }
+    }
+    EdgeScroller {
+        y: parent.height - self.height;
+        pane: root.pane;
+        direction: 1;
+        scroll-by(d) => { root.scroll-by(d); }
+    }
+    if root.mine: Rectangle {
+        x: min(Lasso.x0, Lasso.x1) - root.absolute-position.x;
+        width: abs(Lasso.x1 - Lasso.x0);
+        y: min(root.c0, root.c1) + list.content-y;
+        height: abs(root.c1 - root.c0);
+        background: Theme.accent.with-alpha(0.14);
+        border-width: 1px;
+        border-color: Theme.accent;
+    }
+}
+
+export component FileList inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    in property <bool> search-mode;
+    in property <bool> recycle-mode;
+    in property <bool> pane-active;
+    background: Theme.surface;
+
+    outer-drop := DropArea {
+        can-drop(e) => { return Bridge.drop-action(root.pane, -1, e.data); }
+        dropped(e) => { return Bridge.dropped(root.pane, -1, e.data); }
+        if root.state.view != 2: RowsView {
+            state: root.state;
+            pane: root.pane;
+            search-mode: root.search-mode;
+            recycle-mode: root.recycle-mode;
+            pane-active: root.pane-active;
+        }
+        if root.state.view == 2: GridView {
+            state: root.state;
+            pane: root.pane;
+            pane-active: root.pane-active;
+        }
+    }
+    if outer-drop.has-drag: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px * Theme.corner-scale;
+        background: Theme.accent.with-alpha(0.05);
+    }
+    if root.state.loading && root.state.files.length == 0: VerticalLayout {
+        alignment: center;
+        spacing: 10px;
+        HorizontalLayout {
+            alignment: center;
+            Spinner { size: 22px; }
+        }
+        Text {
+            text: "Loading…";
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+        }
+    }
+    if !root.state.loading && root.state.files.length == 0 && root.state.message != "": EmptyState {
+        icon: root.state.message-is-error ? Icons.warning : root.recycle-mode ? Icons.trash : root.search-mode ? Icons.search : Icons.folder;
+        title: root.state.message;
+        error: root.state.message-is-error;
+        message: root.state.message-is-error ? "" : root.state.filter != "" ? "No items match the filter \"" + root.state.filter + "\"." : "";
+    }
+}

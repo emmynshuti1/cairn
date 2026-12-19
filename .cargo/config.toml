@@ -1,0 +1,9 @@
+# Keep builds light on modest hardware: never more than two parallel rustc jobs.
+[build]
+jobs = 2
+
+[env]
+# Development runs keep their settings database inside the project folder
+# (see src/storage/paths.rs). Release builds use %APPDATA%\Cairn unless a
+# `cairn.portable` file sits next to the executable.
+CAIRN_DEV_DATA_DIR = { value = ".devdata", relative = true }

@@ -1,0 +1,181 @@
+// Operations drawer: job queue and history with honest undo.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Glyph, IconButton, TextButton, ProgressBar, Segmented, HLine, EmptyState } from "widgets.slint";
+import { OpsData, Bridge, JobRow, HistoryRow } from "state.slint";
+
+component JobView inherits Rectangle {
+    in property <JobRow> job;
+    property <bool> expanded: false;
+    height: layout.preferred-height;
+    border-radius: 8px * Theme.corner-scale;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: job.state == 6 ? Theme.warning : Theme.border;
+    layout := VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 10px;
+            Glyph {
+                source: root.job.state == 3 ? Icons.check
+                    : root.job.state == 4 || root.job.state == 6 ? Icons.warning
+                    : root.job.state == 5 || root.job.state == 7 ? Icons.error
+                    : root.job.state == 2 ? Icons.pause
+                    : Icons.operations;
+                y: (parent.height - self.height) / 2;
+                tint: root.job.state == 3 ? Theme.success
+                    : root.job.state == 4 || root.job.state == 6 ? Theme.warning
+                    : root.job.state == 5 || root.job.state == 7 ? Theme.danger
+                    : Theme.accent;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text { text: root.job.title; color: Theme.text; font-weight: 600; overflow: elide; }
+                Text { text: root.job.detail; color: Theme.text-muted; font-size: Theme.font-small; overflow: elide; }
+            }
+            if root.job.state == 1: IconButton {
+                icon: Icons.pause;
+                tooltip: "Pause";
+                y: (parent.height - self.height) / 2;
+                clicked => { Bridge.job-pause(root.job.id); }
+            }
+            if root.job.state == 2: IconButton {
+                icon: Icons.play;
+                tooltip: "Resume";
+                y: (parent.height - self.height) / 2;
+                clicked => { Bridge.job-resume(root.job.id); }
+            }
+            if root.job.state <= 2 || root.job.state == 6: IconButton {
+                icon: Icons.close;
+                tooltip: "Cancel";
+                y: (parent.height - self.height) / 2;
+                clicked => { Bridge.job-cancel(root.job.id); }
+            }
+            if root.job.state == 4: TextButton {
+                text: "Retry failed";
+                y: (parent.height - self.height) / 2;
+                clicked => { Bridge.job-retry(root.job.id); }
+            }
+        }
+        if root.job.state <= 2: ProgressBar { value: root.job.progress; }
+        HorizontalLayout {
+            Text { text: root.job.stats; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; horizontal-stretch: 1; }
+            if root.job.failures.length > 0: Text {
+                text: root.expanded ? "Hide problems" : "Show " + root.job.failures.length + " problem(s)";
+                color: Theme.warning;
+                font-size: Theme.font-small;
+                TouchArea { mouse-cursor: pointer; clicked => { root.expanded = !root.expanded; } }
+            }
+        }
+        if root.expanded: VerticalLayout {
+            spacing: 2px;
+            for f in root.job.failures: Text {
+                text: f;
+                color: Theme.text-muted;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component HistoryView inherits Rectangle {
+    in property <HistoryRow> item;
+    height: 46px;
+    border-radius: 6px * Theme.corner-scale;
+    background: touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 10px;
+        Text { text: root.item.when; color: Theme.text-faint; font-size: Theme.font-small; width: 64px; vertical-alignment: center; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.summary;
+                color: root.item.undone ? Theme.text-faint : Theme.text;
+                overflow: elide;
+            }
+            if root.item.note != "": Text { text: root.item.note; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; }
+        }
+        if root.item.undoable && !root.item.undone: TextButton {
+            text: "Undo";
+            has-icon: true;
+            icon: Icons.undo;
+            y: (parent.height - self.height) / 2;
+            clicked => { Bridge.history-undo(root.item.id); }
+        }
+        if root.item.undone: Text { text: "Undone"; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
+        if !root.item.undoable && !root.item.undone: Text { text: "Cannot be undone"; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
+    }
+}
+
+export component OperationsDrawer inherits Rectangle {
+    background: Theme.surface-alt;
+    border-radius: Theme.radius-large;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    VerticalLayout {
+        Rectangle {
+            height: 44px;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 6px;
+                spacing: 10px;
+                Glyph { source: Icons.operations; y: (parent.height - self.height) / 2; tint: Theme.accent; }
+                Text { text: "Operations"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+                Segmented {
+                    options: ["Queue", "History"];
+                    selected: OpsData.drawer-tab;
+                    y: (parent.height - self.height) / 2;
+                    changed-to(i) => { OpsData.drawer-tab = i; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if OpsData.drawer-tab == 0: TextButton {
+                    text: "Clear finished";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { Bridge.jobs-clear-finished(); }
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close (Ctrl+Shift+O)";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { OpsData.drawer-open = false; }
+                }
+            }
+        }
+        HLine { }
+        if OpsData.drawer-tab == 0 && OpsData.jobs.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.check;
+            title: "No operations";
+            message: "Copies, moves and deletions appear here with progress, pause and cancel.";
+        }
+        if OpsData.drawer-tab == 0 && OpsData.jobs.length > 0: ListView {
+            vertical-stretch: 1;
+            for j in OpsData.jobs: VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 8px;
+                JobView { job: j; }
+            }
+        }
+        if OpsData.drawer-tab == 1 && OpsData.history.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.history;
+            title: "No history yet";
+            message: "Every change you make is listed here. Reversible changes can be undone.";
+        }
+        if OpsData.drawer-tab == 1 && OpsData.history.length > 0: ListView {
+            vertical-stretch: 1;
+            for h in OpsData.history: HistoryView { item: h; }
+        }
+    }
+}

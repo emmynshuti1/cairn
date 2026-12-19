@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Cairn</string>
+  <key>CFBundleDisplayName</key><string>Cairn</string>
+  <key>CFBundleIdentifier</key><string>dev.cairn.filemanager</string>
+  <key>CFBundleExecutable</key><string>cairn</string>
+  <key>CFBundleIconFile</key><string>cairn</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSDesktopFolderUsageDescription</key><string>Cairn shows and manages the files on your desktop.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Cairn shows and manages your documents.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Cairn shows and manages your downloads.</string>
+</dict>
+</plist>

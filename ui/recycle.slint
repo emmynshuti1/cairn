@@ -1,0 +1,108 @@
+// Recycle Bin view and archive (ZIP) browsing view. Both reuse the file list
+// and add a bar of actions on top.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Glyph, TextButton, HLine } from "widgets.slint";
+import { PaneState, Bridge, HomeData } from "state.slint";
+import { FileList } from "filelist.slint";
+
+export component RecycleView inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    in property <bool> pane-active;
+    background: Theme.surface;
+    VerticalLayout {
+        Rectangle {
+            background: Theme.surface-alt;
+            height: bar.preferred-height;
+            bar := HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Glyph { source: Icons.trash; width: 20px; height: 20px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: "Recycle Bin"; color: Theme.text; font-weight: 600; overflow: elide; }
+                    Text {
+                        text: HomeData.recycle-count == 0 ? "Empty" : HomeData.recycle-count + " items · " + HomeData.recycle-size + " · select items to restore them to where they were";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        overflow: elide;
+                    }
+                }
+                TextButton {
+                    text: "Restore";
+                    has-icon: true;
+                    icon: Icons.undo;
+                    primary: true;
+                    enabled: root.state.selected-count > 0;
+                    clicked => { Bridge.command("recycle-restore"); }
+                }
+                TextButton {
+                    text: "Delete permanently";
+                    danger: true;
+                    enabled: root.state.selected-count > 0;
+                    clicked => { Bridge.command("recycle-delete"); }
+                }
+                TextButton {
+                    text: "Empty Recycle Bin";
+                    enabled: HomeData.recycle-count > 0;
+                    clicked => { Bridge.command("recycle-empty"); }
+                }
+            }
+        }
+        HLine { }
+        FileList {
+            vertical-stretch: 1;
+            state: root.state;
+            pane: root.pane;
+            pane-active: root.pane-active;
+            search-mode: true;
+            recycle-mode: true;
+        }
+    }
+}
+
+export component ArchiveView inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    in property <bool> pane-active;
+    background: Theme.surface;
+    VerticalLayout {
+        Rectangle {
+            background: Theme.surface-alt;
+            height: bar.preferred-height;
+            bar := HorizontalLayout {
+                padding: 8px;
+                padding-left: 12px;
+                spacing: 8px;
+                Glyph { source: Icons.archive; width: 18px; height: 18px; y: (parent.height - self.height) / 2; tint: Theme.category-color(11); }
+                Text {
+                    text: "Browsing inside an archive (read-only). Open a file to view it, or extract items to a folder.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                TextButton {
+                    text: "Extract selected…";
+                    clicked => { Bridge.command("archive-extract-selected"); }
+                }
+                TextButton {
+                    text: "Extract all…";
+                    primary: true;
+                    clicked => { Bridge.command("archive-extract-all"); }
+                }
+            }
+        }
+        HLine { }
+        FileList {
+            vertical-stretch: 1;
+            state: root.state;
+            pane: root.pane;
+            pane-active: root.pane-active;
+        }
+    }
+}

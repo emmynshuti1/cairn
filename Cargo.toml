@@ -1,0 +1,106 @@
+[workspace]
+members = [".", "installer"]
+# The installer embeds the release build, so it is built explicitly:
+#   cargo build --release -p cairn-setup
+default-members = ["."]
+
+[package]
+name = "cairn"
+version = "0.3.0"
+edition = "2024"
+description = "Cairn — a fast, safe, developer-friendly file manager for Windows"
+license = "MIT"
+build = "build.rs"
+default-run = "cairn"
+
+[[bin]]
+name = "cairn"
+path = "src/main.rs"
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "unstable-winit-030",
+] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff"] }
+regex-lite = "0.1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+miniz_oxide = "0.8"
+# Page previews: text shaping/layout, 2D drawing, XML and PDF reading.
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+tiny-skia = "0.12"
+roxmltree = "0.21"
+hayro = "0.10"
+hayro-interpret = "0.10"
+
+# macOS and Linux: pseudo terminals, time zones, disk space; clipboard.
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+
+# Loads fontconfig at run time, so building needs no extra packages.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Memory",
+    "Win32_System_DataExchange",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_System_SystemServices",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_Time",
+    "Win32_System_Registry",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Ioctl",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Foundation",
+    "Storage",
+    "Storage_Streams",
+]
+
+[build-dependencies]
+slint-build = "1.19"
+embed-resource = "3"
+
+[profile.dev]
+opt-level = 0
+debug = 1
+
+# Optimise dependencies even in debug builds so the UI renderer and image
+# decoders stay smooth while developing. Built once, then cached.
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"

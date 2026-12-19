@@ -1,0 +1,32 @@
+# Builds and tests Cairn on Windows, macOS and Linux. Runs only when started
+# by hand or for a version tag, and keeps the packages as workflow artifacts.
+name: build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev xvfb fonts-dejavu
+      - run: cargo test --lib -j 2
+      - if: runner.os == 'Linux'
+        run: cargo build -j 2 && SLINT_BACKEND=winit-software xvfb-run -a target/debug/cairn --self-test
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/package.ps1
+      - if: runner.os != 'Windows'
+        run: sh scripts/package-unix.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cairn-${{ matrix.os }}
+          path: dist/

@@ -1,0 +1,368 @@
+// Cairn main window.
+
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Glyph, IconButton, ToolButton, ProgressBar, VLine, HLine } from "widgets.slint";
+import { Bridge, PaneData, PaneState, TabKind, OpsData, Dialogs, Prefs, LayoutData, FocusRequest, HomeData, PreviewData, Lasso } from "state.slint";
+import { Sidebar } from "sidebar.slint";
+import { Tip, TipLayer, TipArea } from "tooltip.slint";
+import { PaneView } from "pane.slint";
+import { PreviewPane } from "preview.slint";
+import { OperationsDrawer } from "operations.slint";
+import { TerminalPanel, TermData, TermTab, TermLine, TermSpan, VSplitter } from "terminal.slint";
+export { TermTab, TermLine, TermSpan }
+import { ConfirmDialog, InputDialog, ConflictDialog, BatchRenameDialog, PropertiesDialog, CommandPalette, ContextMenu, Toast, RunnerDialog } from "dialogs.slint";
+
+export { TermData, Lasso, Tip, Theme, Icons, Bridge, PaneData, OpsData, Dialogs, Prefs, LayoutData, FocusRequest, HomeData, PreviewData }
+export { TabKind, TabInfo, Crumb, FileRow, PaneState, PlaceItem, RecentItem, WorkspaceInfo, SearchState, TreeTile, SizeRow, StorageState, DupFile, DupGroup, DupState, MetaRow, CodeToken, CodeLine, MarkRect, PageView, SheetCellView, Span2, SheetLine, ColumnHead, JobRow, HistoryRow, RenamePreviewRow, PaletteItem, MenuEntry, ShortcutRow, ThemeCard, Swatch, ShellRow } from "state.slint";
+
+// Vertical drag handle between two regions.
+component Splitter inherits Rectangle {
+    callback dragged(delta: length);
+    callback released();
+    width: 8px;
+    accessible-role: none;
+    Rectangle {
+        width: 2px;
+        border-radius: 1px;
+        background: touch.has-hover || touch.pressed ? Theme.accent.with-alpha(0.6) : transparent;
+    }
+    touch := TouchArea {
+        mouse-cursor: col-resize;
+        moved => { root.dragged(self.mouse-x - self.pressed-x); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up { root.released(); }
+        }
+    }
+}
+
+component CommandBar inherits Rectangle {
+    in property <PaneState> pane;
+    in property <bool> wide;
+    property <bool> labels: Prefs.toolbar-labels && wide;
+    property <bool> folder: pane.kind == TabKind.folder || pane.kind == TabKind.search;
+    height: 46px;
+    z: 30;
+    HorizontalLayout {
+        padding-top: 7px;
+        padding-bottom: 7px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 2px;
+        if Prefs.tb-new: new-btn := ToolButton {
+            icon: Icons.plus;
+            label: "New";
+            tooltip: "New folder or file";
+            show-label: root.labels;
+            enabled: root.pane.kind == TabKind.folder;
+            clicked => { Bridge.toolbar-menu("new", self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+        }
+        if Prefs.tb-new: VLine { height: 20px; y: 6px; }
+        if Prefs.tb-clipboard: ToolButton {
+            icon: Icons.cut;
+            label: "Cut";
+            tooltip: "Cut (Ctrl+X)";
+            show-label: false;
+            enabled: root.folder;
+            clicked => { Bridge.command("cut"); }
+        }
+        if Prefs.tb-clipboard: ToolButton {
+            icon: Icons.copy;
+            label: "Copy";
+            tooltip: "Copy (Ctrl+C)";
+            show-label: false;
+            enabled: root.folder;
+            clicked => { Bridge.command("copy"); }
+        }
+        if Prefs.tb-clipboard: ToolButton {
+            icon: Icons.paste;
+            label: "Paste";
+            tooltip: "Paste (Ctrl+V)";
+            show-label: false;
+            enabled: root.pane.kind == TabKind.folder;
+            clicked => { Bridge.command("paste"); }
+        }
+        if Prefs.tb-rename: ToolButton {
+            icon: Icons.rename;
+            label: "Rename";
+            tooltip: "Rename (F2) · Batch rename (Ctrl+Shift+R)";
+            show-label: false;
+            enabled: root.folder;
+            clicked => { Bridge.command("rename"); }
+        }
+        if Prefs.tb-delete: ToolButton {
+            icon: Icons.trash;
+            label: "Delete";
+            tooltip: "Move to Recycle Bin (Delete)";
+            show-label: false;
+            enabled: root.folder;
+            clicked => { Bridge.command("delete"); }
+        }
+        if Prefs.tb-view: VLine { height: 20px; y: 6px; }
+        if Prefs.tb-view: ToolButton {
+            icon: Icons.sort;
+            label: "Sort";
+            show-label: root.labels;
+            enabled: root.folder;
+            clicked => { Bridge.toolbar-menu("sort", self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+        }
+        if Prefs.tb-view: ToolButton {
+            icon: root.pane.view == 0 ? Icons.details : root.pane.view == 1 ? Icons.list : Icons.grid;
+            label: "View";
+            show-label: root.labels;
+            enabled: root.folder;
+            clicked => { Bridge.toolbar-menu("view", self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if Prefs.tb-terminal: ToolButton {
+            icon: Icons.terminal;
+            label: "Terminal";
+            tooltip: "Built-in terminal in this folder (Ctrl+`)";
+            show-label: root.labels;
+            checked: TermData.visible;
+            clicked => { Bridge.command("terminal"); }
+        }
+        if Prefs.tb-split: ToolButton {
+            icon: Icons.split;
+            label: "Split";
+            tooltip: "Split view (Ctrl+\\)";
+            show-label: false;
+            checked: PaneData.split;
+            clicked => { Bridge.command("toggle-split"); }
+        }
+        if Prefs.tb-split: ToolButton {
+            icon: Icons.preview;
+            label: "Preview";
+            tooltip: "Preview pane (Alt+P)";
+            show-label: false;
+            checked: LayoutData.preview-visible;
+            clicked => { Bridge.command("toggle-preview"); }
+        }
+        ToolButton {
+            icon: Icons.more;
+            label: "More";
+            tooltip: "More commands";
+            show-label: false;
+            clicked => { Bridge.toolbar-menu("more", self.absolute-position.x + self.width - 260px, self.absolute-position.y + self.height + 4px); }
+        }
+    }
+}
+
+component StatusBar inherits Rectangle {
+    in property <PaneState> pane;
+    height: 28px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 12px;
+        Text {
+            text: root.pane.status;
+            color: Theme.text-muted;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: ops-row.preferred-width + 16px;
+            border-radius: 5px * Theme.corner-scale;
+            background: ops-touch.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Operations: " + OpsData.summary;
+            ops-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { OpsData.drawer-open = !OpsData.drawer-open; }
+            }
+            ops-row := HorizontalLayout {
+                padding-left: 8px;
+                spacing: 8px;
+                Glyph {
+                    source: Icons.operations;
+                    width: 13px;
+                    height: 13px;
+                    y: (parent.height - self.height) / 2;
+                    tint: OpsData.active-count > 0 ? Theme.accent : Theme.text-faint;
+                }
+                if OpsData.active-count > 0: ProgressBar {
+                    width: 80px;
+                    y: (parent.height - self.height) / 2;
+                    value: OpsData.overall-progress;
+                }
+                Text { text: OpsData.summary; color: Theme.text-muted; font-size: Theme.font-small; vertical-alignment: center; }
+            }
+        }
+        IconButton {
+            icon: Prefs.show-hidden ? Icons.eye : Icons.eye-off;
+            size: 24px;
+            glyph-size: 13px;
+            checked: Prefs.show-hidden;
+            tooltip: Prefs.show-hidden ? "Hidden files shown (Ctrl+H)" : "Hidden files not shown (Ctrl+H)";
+            tooltip-above: true;
+            y: 2px;
+            clicked => { Bridge.command("toggle-hidden"); }
+        }
+        IconButton {
+            icon: Theme.dark ? Icons.moon : Icons.sun;
+            size: 24px;
+            glyph-size: 13px;
+            tooltip: "Switch light/dark theme";
+            tooltip-above: true;
+            y: 2px;
+            clicked => { Bridge.command("toggle-theme"); }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Cairn";
+    icon: @image-url("icons/cairn.svg");
+    preferred-width: 1320px;
+    preferred-height: 820px;
+    min-width: 640px;
+    min-height: 420px;
+    background: Theme.window;
+    default-font-size: Theme.font-body;
+    default-font-family: Theme.font-family;
+
+    property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    property <int> list-token: FocusRequest.list-token;
+    changed list-token => { key-handler.focus(); }
+    property <PaneState> active-state: PaneData.active-pane == 0 ? PaneData.left : PaneData.right;
+    // Assigned (not bound) to avoid a layout binding loop with the toolbar labels.
+    property <bool> toolbar-wide: true;
+    changed width => { toolbar-wide = self.width > 1100px; }
+
+    init => {
+        Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+        key-handler.focus();
+    }
+
+    // Background picture, showing through the panels.
+    if Prefs.has-wallpaper: Image {
+        source: Prefs.wallpaper-image;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+    }
+
+    key-handler := FocusScope {
+        key-pressed(e) => {
+            if Bridge.key-event(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt) {
+                return accept;
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+            if LayoutData.sidebar-visible && !Prefs.sidebar-right: Sidebar {
+                width: LayoutData.sidebar-width;
+                ops-count: OpsData.active-count;
+            }
+            if LayoutData.sidebar-visible && !Prefs.sidebar-right: Splitter {
+                property <length> start;
+                dragged(d) => { LayoutData.sidebar-width = clamp(LayoutData.sidebar-width + d, 170px, 420px); }
+                released => { Bridge.layout-changed(); }
+            }
+            VerticalLayout {
+                padding-right: LayoutData.sidebar-visible && Prefs.sidebar-right ? 0px : 8px;
+                padding-left: LayoutData.sidebar-visible && !Prefs.sidebar-right ? 0px : 8px;
+                spacing: 0px;
+                CommandBar { pane: root.active-state; wide: root.toolbar-wide; }
+                panes := HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 0px;
+                    left := PaneView {
+                        horizontal-stretch: PaneData.split ? LayoutData.split-ratio : 1;
+                        state: PaneData.left;
+                        search: PaneData.left-search;
+                        storage: PaneData.left-storage;
+                        dups: PaneData.left-dups;
+                        pane: 0;
+                        active: PaneData.active-pane == 0;
+                    }
+                    if PaneData.split: Splitter {
+                        dragged(d) => {
+                            LayoutData.split-ratio = clamp(LayoutData.split-ratio + d / max(1px, panes.width), 0.2, 0.8);
+                        }
+                        released => { Bridge.layout-changed(); }
+                    }
+                    if PaneData.split: PaneView {
+                        horizontal-stretch: 1 - LayoutData.split-ratio;
+                        state: PaneData.right;
+                        search: PaneData.right-search;
+                        storage: PaneData.right-storage;
+                        dups: PaneData.right-dups;
+                        pane: 1;
+                        active: PaneData.active-pane == 1;
+                    }
+                    if LayoutData.preview-visible: Splitter {
+                        dragged(d) => { LayoutData.preview-width = clamp(LayoutData.preview-width - d, 260px, max(300px, root.width - 420px)); }
+                        released => { Bridge.layout-changed(); }
+                    }
+                    if LayoutData.preview-visible: PreviewPane {
+                        // Never wider than the room next to a usable file list.
+                        width: clamp(LayoutData.preview-width, 240px, max(240px, root.width - (LayoutData.sidebar-visible ? LayoutData.sidebar-width + 8px : 8px) - 420px));
+                    }
+                }
+                if TermData.visible: VSplitter {
+                    dragged(d) => { TermData.panel-height = clamp(TermData.panel-height - d, 120px, max(140px, root.height - 260px)); }
+                    released => { Bridge.layout-changed(); }
+                }
+                if TermData.visible: TerminalPanel {
+                    height: TermData.panel-height;
+                }
+                if Prefs.show-statusbar: StatusBar { pane: root.active-state; }
+                if !Prefs.show-statusbar: Rectangle { height: 8px; }
+            }
+            if LayoutData.sidebar-visible && Prefs.sidebar-right: Splitter {
+                dragged(d) => { LayoutData.sidebar-width = clamp(LayoutData.sidebar-width - d, 170px, 420px); }
+                released => { Bridge.layout-changed(); }
+            }
+            if LayoutData.sidebar-visible && Prefs.sidebar-right: Sidebar {
+                width: LayoutData.sidebar-width;
+                ops-count: OpsData.active-count;
+            }
+        }
+    }
+
+    // ---- Overlays (drawn above everything, in this order) ----
+    if Dialogs.drag-label != "": Rectangle {
+        y: root.height - 80px;
+        width: drag-text.preferred-width + 28px;
+        height: 32px;
+        border-radius: 16px;
+        background: Theme.accent;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: Theme.shadow;
+        drag-text := Text {
+            text: Dialogs.drag-label;
+            color: Theme.on-accent;
+            font-weight: 600;
+        }
+    }
+    // Operations float above the panes so opening them never squeezes or
+    // clips the file views.
+    if OpsData.drawer-open: OperationsDrawer {
+        width: min(640px, root.width - 32px);
+        height: min(400px, root.height * 0.62);
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 40px;
+        drop-shadow-blur: 26px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow;
+    }
+    if Dialogs.toast-visible: Toast {
+        y: root.height - self.height - 44px;
+    }
+    if Dialogs.menu-visible: ContextMenu { }
+    if Dialogs.props-visible: PropertiesDialog { }
+    if Dialogs.rename-visible: BatchRenameDialog { }
+    if Dialogs.runner-visible: RunnerDialog { }
+    if Dialogs.palette-visible: CommandPalette { }
+    if Dialogs.input-visible: InputDialog { }
+    if Dialogs.confirm-visible: ConfirmDialog { }
+    if Dialogs.conflict-visible: ConflictDialog { }
+    TipLayer { }
+}

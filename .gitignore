@@ -1,0 +1,6 @@
+/target
+/.devdata
+/dist
+*.pdb
+*.db
+*.log

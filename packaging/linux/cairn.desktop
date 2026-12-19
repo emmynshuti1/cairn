@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Cairn
+GenericName=File Manager
+Comment=Fast, safe, developer-friendly file manager
+Exec=cairn %f
+Icon=cairn
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=files;folders;explorer;search;terminal;

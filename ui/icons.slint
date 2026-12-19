@@ -1,0 +1,128 @@
+// Icon registry. All icons are monochrome SVGs tinted with `colorize`.
+export global Icons {
+    out property <image> app: @image-url("icons/app.svg");
+    out property <image> archive: @image-url("icons/archive.svg");
+    out property <image> back: @image-url("icons/back.svg");
+    out property <image> calculator: @image-url("icons/calculator.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> chevron-right: @image-url("icons/chevron-right.svg");
+    out property <image> clear: @image-url("icons/clear.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> code: @image-url("icons/code.svg");
+    out property <image> command: @image-url("icons/command.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
+    out property <image> cut: @image-url("icons/cut.svg");
+    out property <image> desktop: @image-url("icons/desktop.svg");
+    out property <image> details: @image-url("icons/details.svg");
+    out property <image> documents: @image-url("icons/documents.svg");
+    out property <image> down: @image-url("icons/down.svg");
+    out property <image> download: @image-url("icons/download.svg");
+    out property <image> drive: @image-url("icons/drive.svg");
+    out property <image> duplicates: @image-url("icons/duplicates.svg");
+    out property <image> error: @image-url("icons/error.svg");
+    out property <image> external: @image-url("icons/external.svg");
+    out property <image> eye-off: @image-url("icons/eye-off.svg");
+    out property <image> eye: @image-url("icons/eye.svg");
+    out property <image> file-fill: @image-url("icons/file-fill.svg");
+    out property <image> file-plus: @image-url("icons/file-plus.svg");
+    out property <image> file: @image-url("icons/file.svg");
+    out property <image> filter: @image-url("icons/filter.svg");
+    out property <image> folder-fill: @image-url("icons/folder-fill.svg");
+    out property <image> folder-plus: @image-url("icons/folder-plus.svg");
+    out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> font: @image-url("icons/font.svg");
+    out property <image> forward: @image-url("icons/forward.svg");
+    out property <image> git: @image-url("icons/git.svg");
+    out property <image> grid: @image-url("icons/grid.svg");
+    out property <image> history: @image-url("icons/history.svg");
+    out property <image> home: @image-url("icons/home.svg");
+    out property <image> info: @image-url("icons/info.svg");
+    out property <image> keyboard: @image-url("icons/keyboard.svg");
+    out property <image> link: @image-url("icons/link.svg");
+    out property <image> list: @image-url("icons/list.svg");
+    out property <image> minus: @image-url("icons/minus.svg");
+    out property <image> moon: @image-url("icons/moon.svg");
+    out property <image> more: @image-url("icons/more.svg");
+    out property <image> music: @image-url("icons/music.svg");
+    out property <image> network: @image-url("icons/network.svg");
+    out property <image> open: @image-url("icons/open.svg");
+    out property <image> operations: @image-url("icons/operations.svg");
+    out property <image> optical: @image-url("icons/optical.svg");
+    out property <image> palette: @image-url("icons/palette.svg");
+    out property <image> paste: @image-url("icons/paste.svg");
+    out property <image> pause: @image-url("icons/pause.svg");
+    out property <image> pictures: @image-url("icons/pictures.svg");
+    out property <image> pin: @image-url("icons/pin.svg");
+    out property <image> cloud: @image-url("icons/cloud.svg");
+    out property <image> cloud-check: @image-url("icons/cloud-check.svg");
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> preview: @image-url("icons/preview.svg");
+    out property <image> redo: @image-url("icons/redo.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> rename: @image-url("icons/rename.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> select-all: @image-url("icons/select-all.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> shield: @image-url("icons/shield.svg");
+    out property <image> shortcut-arrow: @image-url("icons/shortcut-arrow.svg");
+    out property <image> sidebar: @image-url("icons/sidebar.svg");
+    out property <image> sort: @image-url("icons/sort.svg");
+    out property <image> split: @image-url("icons/split.svg");
+    out property <image> star-filled: @image-url("icons/star-filled.svg");
+    out property <image> star: @image-url("icons/star.svg");
+    out property <image> stop: @image-url("icons/stop.svg");
+    out property <image> storage: @image-url("icons/storage.svg");
+    out property <image> sun: @image-url("icons/sun.svg");
+    out property <image> terminal: @image-url("icons/terminal.svg");
+    out property <image> trash: @image-url("icons/trash.svg");
+    out property <image> undo: @image-url("icons/undo.svg");
+    out property <image> up: @image-url("icons/up.svg");
+    out property <image> usb: @image-url("icons/usb.svg");
+    out property <image> video: @image-url("icons/video.svg");
+    out property <image> warning: @image-url("icons/warning.svg");
+    out property <image> workspace: @image-url("icons/workspace.svg");
+    out property <image> cairn: @image-url("icons/cairn.svg");
+
+    // File-type icon by category (see Theme.category-color).
+    public pure function for-category(cat: int) -> image {
+        if cat == 0 { return folder-fill; }
+        if cat == 2 { return pictures; }
+        if cat == 3 { return video; }
+        if cat == 4 { return music; }
+        if cat == 5 { return code; }
+        if cat == 6 { return documents; }
+        if cat == 7 { return documents; }
+        if cat == 8 { return details; }
+        if cat == 9 { return preview; }
+        if cat == 10 { return documents; }
+        if cat == 11 { return archive; }
+        if cat == 12 { return app; }
+        if cat == 13 { return font; }
+        if cat == 14 { return optical; }
+        if cat == 15 { return link; }
+        return file;
+    }
+
+    // Sidebar / place icons. kind: 0 folder, 1 home, 2 desktop, 3 documents,
+    // 4 downloads, 5 pictures, 6 music, 7 videos, 8 drive, 9 usb, 10 network,
+    // 11 optical, 12 workspace, 13 star, 14 code
+    public pure function for-place(kind: int) -> image {
+        if kind == 1 { return home; }
+        if kind == 2 { return desktop; }
+        if kind == 3 { return documents; }
+        if kind == 4 { return download; }
+        if kind == 5 { return pictures; }
+        if kind == 6 { return music; }
+        if kind == 7 { return video; }
+        if kind == 8 { return drive; }
+        if kind == 9 { return usb; }
+        if kind == 10 { return network; }
+        if kind == 11 { return optical; }
+        if kind == 12 { return workspace; }
+        if kind == 13 { return star; }
+        if kind == 14 { return code; }
+        return folder;
+    }
+}

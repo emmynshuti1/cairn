@@ -1,0 +1,807 @@
+// Settings: appearance, behaviour, keyboard, search, terminal, previews, about.
+
+import { ScrollView, ComboBox, LineEdit, SpinBox, ListView, AboutSlint, Slider } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Glyph, TextButton, Segmented, ToggleRow, Card, SectionTitle, HLine, VLine, IconButton } from "widgets.slint";
+import { TipArea } from "tooltip.slint";
+import { Prefs, Bridge, LayoutData, ThemeCard, Swatch, ShellRow } from "state.slint";
+
+component RailItem inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <int> index;
+    height: 34px;
+    border-radius: 6px * Theme.corner-scale;
+    background: Prefs.section == index ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: Prefs.section == index;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Prefs.section = root.index; }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 10px;
+        Glyph { source: root.icon; y: (parent.height - self.height) / 2; tint: Prefs.section == root.index ? Theme.accent : Theme.text-muted; }
+        Text { text: root.text; color: Theme.text; vertical-alignment: center; }
+    }
+}
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description;
+    min-height: 52px;
+    spacing: 16px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text { text: root.title; color: Theme.text; }
+        if root.description != "": Text { text: root.description; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
+    }
+    @children
+}
+
+component Page inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 4px;
+    alignment: start;
+    Text { text: root.title; color: Theme.text; font-size: Theme.font-heading; font-weight: 600; }
+    Text { text: root.subtitle; color: Theme.text-muted; wrap: word-wrap; }
+    Rectangle { height: 12px; }
+    @children
+}
+
+// A miniature of the app in a theme's colours.
+component ThemeTile inherits Rectangle {
+    in property <ThemeCard> card;
+    width: 124px;
+    height: 92px;
+    border-radius: 8px * Theme.corner-scale;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: card.name + " theme";
+    accessible-checked: card.selected;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Bridge.choose-theme(root.card.id); }
+    }
+    Rectangle {
+        x: 6px;
+        y: 6px;
+        width: 112px;
+        height: 60px;
+        border-radius: 6px * Theme.corner-scale;
+        clip: true;
+        border-width: root.card.selected ? 2px : 1px;
+        border-color: root.card.selected ? Theme.accent : Theme.border-strong;
+        background: root.card.surface;
+        Rectangle { x: 0; width: 30px; background: root.card.window; }
+        Rectangle { x: 6px; y: 10px; width: 18px; height: 4px; border-radius: 2px; background: root.card.accent; }
+        Rectangle { x: 6px; y: 20px; width: 14px; height: 4px; border-radius: 2px; background: root.card.muted; }
+        Rectangle { x: 6px; y: 30px; width: 16px; height: 4px; border-radius: 2px; background: root.card.muted; }
+        Rectangle { x: 40px; y: 10px; width: 50px; height: 5px; border-radius: 2px; background: root.card.text; }
+        Rectangle { x: 40px; y: 22px; width: 62px; height: 4px; border-radius: 2px; background: root.card.muted; }
+        Rectangle { x: 40px; y: 31px; width: 44px; height: 4px; border-radius: 2px; background: root.card.muted; }
+        Rectangle { x: 40px; y: 42px; width: 26px; height: 9px; border-radius: 3px; background: root.card.accent; }
+    }
+    Text {
+        y: 69px;
+        width: parent.width;
+        height: 20px;
+        text: root.card.name;
+        color: root.card.selected ? Theme.text : Theme.text-muted;
+        font-size: Theme.font-small;
+        font-weight: root.card.selected ? 600 : 400;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+}
+
+component ThemeGallery inherits VerticalLayout {
+    in property <string> title;
+    in property <[ThemeCard]> cards;
+    in property <length> available;
+    property <int> cols: max(1, floor(root.available / 130px));
+    spacing: 4px;
+    Text { text: root.title; color: Theme.text-muted; font-size: Theme.font-small; }
+    for r in Math.ceil(root.cards.length / root.cols): HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        for c in root.cols: Rectangle {
+            width: 124px;
+            height: 92px;
+            if r * root.cols + c < root.cards.length: ThemeTile { card: root.cards[r * root.cols + c]; }
+        }
+    }
+}
+
+component Dot inherits Rectangle {
+    in property <color> value;
+    in property <string> name;
+    in property <bool> selected;
+    callback chosen();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: root.selected ? 2px : 0px;
+    border-color: Theme.text;
+    accessible-role: button;
+    accessible-label: name;
+    accessible-checked: selected;
+    Rectangle {
+        width: root.selected ? 18px : 22px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.value;
+    }
+    TipArea {
+        tip: root.name;
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+    }
+}
+
+component FontBox inherits ComboBox {
+    in property <[string]> fonts;
+    width: 240px;
+    model: root.fonts;
+}
+
+component ShellLine inherits Rectangle {
+    in property <ShellRow> shell;
+    height: 46px;
+    border-radius: 6px * Theme.corner-scale;
+    background: hover.has-hover ? Theme.hover : transparent;
+    hover := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 8px;
+        Glyph { source: Icons.terminal; y: (parent.height - self.height) / 2; tint: root.shell.installed ? Theme.accent : Theme.text-faint; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.shell.name + (root.shell.is-default ? "  ·  default" : ""); color: Theme.text; overflow: elide; }
+            Text { text: root.shell.detail; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; }
+        }
+        if root.shell.installed && !root.shell.is-default: TextButton { text: "Make default"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("default", root.shell.id); } }
+        if root.shell.installed: TextButton { text: "Open"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("open", root.shell.id); } }
+        if !root.shell.installed: TextButton { text: "Install…"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("install", root.shell.id); } }
+        if root.shell.custom: IconButton { icon: Icons.close; size: 28px; glyph-size: 12px; tooltip: "Remove this terminal"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("remove", root.shell.id); } }
+    }
+}
+
+component ShortcutLine inherits Rectangle {
+    in property <int> index;
+    in property <string> title;
+    in property <string> chord;
+    in property <bool> is-default;
+    in property <string> conflict;
+    height: conflict != "" ? 52px : 38px;
+    border-radius: 6px * Theme.corner-scale;
+    background: Prefs.recording-index == index ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.title; color: Theme.text; overflow: elide; }
+            if root.conflict != "": Text { text: "Also used by: " + root.conflict; color: Theme.warning; font-size: Theme.font-small; overflow: elide; }
+        }
+        Rectangle {
+            width: 170px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px * Theme.corner-scale;
+            border-width: 1px;
+            border-color: Prefs.recording-index == root.index ? Theme.accent : Theme.border-strong;
+            background: Theme.surface-alt;
+            accessible-role: button;
+            accessible-label: "Change shortcut for " + root.title;
+            Text {
+                text: Prefs.recording-index == root.index ? "Press keys… (Esc cancels)" : root.chord == "" ? "Not assigned" : root.chord;
+                color: Prefs.recording-index == root.index ? Theme.accent : root.chord == "" ? Theme.text-faint : Theme.text;
+                font-size: Theme.font-small + 0.5px;
+                font-family: root.chord == "" || Prefs.recording-index == root.index ? "" : Theme.mono-family;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Prefs.recording-index = Prefs.recording-index == root.index ? -1 : root.index; }
+            }
+        }
+        IconButton {
+            icon: Icons.undo;
+            size: 28px;
+            glyph-size: 14px;
+            tooltip: "Reset to default";
+            enabled: !root.is-default;
+            y: (parent.height - self.height) / 2;
+            clicked => { Bridge.shortcut-reset(root.index); }
+        }
+    }
+}
+
+export component SettingsView inherits Rectangle {
+    background: Theme.surface;
+    HorizontalLayout {
+        // Rail
+        Rectangle {
+            width: 200px;
+            background: Theme.surface-alt;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 2px;
+                alignment: start;
+                RailItem { text: "Personalize"; icon: Icons.sun; index: 0; }
+                RailItem { text: "Layout & startup"; icon: Icons.sidebar; index: 7; }
+                RailItem { text: "Behaviour"; icon: Icons.settings; index: 1; }
+                RailItem { text: "Keyboard"; icon: Icons.keyboard; index: 2; }
+                RailItem { text: "Search & index"; icon: Icons.search; index: 3; }
+                RailItem { text: "Terminal"; icon: Icons.terminal; index: 4; }
+                RailItem { text: "Previews"; icon: Icons.preview; index: 5; }
+                RailItem { text: "About"; icon: Icons.info; index: 6; }
+            }
+        }
+        VLine { }
+        if Prefs.section == 2: VerticalLayout {
+            padding: 28px;
+            padding-bottom: 12px;
+            spacing: 10px;
+            Text { text: "Keyboard"; color: Theme.text; font-size: Theme.font-heading; font-weight: 600; }
+            Text { text: "Click a shortcut, then press the new key combination. Changes apply immediately. Conflicts are flagged in amber."; color: Theme.text-muted; wrap: word-wrap; }
+            if Prefs.hotkey-supported: Card {
+                VerticalLayout {
+                    padding: 14px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    SettingRow {
+                        title: "Open Cairn from anywhere";
+                        description: "Works in every program, even when Cairn is closed. Use Ctrl+Alt, Ctrl+Shift or Alt+Shift with a letter, digit or function key.";
+                        Rectangle {
+                            width: 170px;
+                            height: 30px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px * Theme.corner-scale;
+                            border-width: 1px;
+                            border-color: Prefs.recording-global ? Theme.accent : Theme.border-strong;
+                            background: Theme.surface-alt;
+                            accessible-role: button;
+                            accessible-label: "Change the shortcut that opens Cairn";
+                            Text {
+                                text: Prefs.recording-global ? "Press keys… (Esc cancels)" : Prefs.global-hotkey == "" ? "Not assigned" : Prefs.global-hotkey;
+                                color: Prefs.recording-global ? Theme.accent : Prefs.global-hotkey == "" ? Theme.text-faint : Theme.text;
+                                font-size: Theme.font-small;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Prefs.recording-index = -1; Prefs.recording-global = !Prefs.recording-global; }
+                            }
+                        }
+                        IconButton {
+                            icon: Icons.close;
+                            size: 28px;
+                            glyph-size: 12px;
+                            tooltip: "Remove this shortcut";
+                            enabled: Prefs.global-hotkey != "";
+                            y: (parent.height - self.height) / 2;
+                            clicked => { Prefs.global-hotkey = ""; Bridge.setting-changed("global-hotkey"); }
+                        }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Win+E opens Cairn instead of File Explorer";
+                        description: "Only for your account, and only this shortcut. Turn it off to give Win+E back to File Explorer.";
+                        checked: Prefs.replace-win-e;
+                        toggled(v) => { Prefs.replace-win-e = v; Bridge.setting-changed("replace-win-e"); }
+                    }
+                }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for s[i] in Prefs.shortcuts: ShortcutLine {
+                    index: i;
+                    title: s.title;
+                    chord: s.chord;
+                    is-default: s.is-default;
+                    conflict: s.conflict;
+                }
+            }
+        }
+        if Prefs.section != 2: ScrollView {
+            content-height: page.preferred-height;
+            content-width: self.visible-width;
+            page := VerticalLayout {
+                width: parent.visible-width;
+                padding: 28px;
+                alignment: start;
+                if Prefs.section == 0: Page {
+                    title: "Personalize";
+                    subtitle: "Make Cairn yours. Everything here applies immediately.";
+                    SettingRow {
+                        title: "Mode";
+                        description: "System follows your computer's light/dark setting and switches between the two themes chosen below.";
+                        Segmented {
+                            options: ["System", "Light", "Dark"];
+                            selected: Prefs.theme;
+                            y: (parent.height - self.height) / 2;
+                            changed-to(i) => { Prefs.theme = i; Bridge.setting-changed("theme"); }
+                        }
+                    }
+                    ThemeGallery { title: "Dark themes"; cards: Prefs.dark-themes; available: page.width - 56px; }
+                    ThemeGallery { title: "Light themes"; cards: Prefs.light-themes; available: page.width - 56px; }
+                    Rectangle { height: 6px; }
+                    HLine { }
+                    SettingRow {
+                        title: "Accent colour";
+                        description: "Pick a swatch, keep the theme's own, or type any colour.";
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        Dot { name: "The theme's own accent"; value: Prefs.theme-accent; selected: Prefs.accent-choice == "theme"; chosen => { Bridge.choose-accent("theme"); } }
+                        Rectangle { width: 1px; background: Theme.border; }
+                        for a[i] in Prefs.accents: Dot { name: a.name; value: a.value; selected: Prefs.accent-choice == "" + i; chosen => { Bridge.choose-accent("" + i); } }
+                        Rectangle { width: 4px; }
+                        hex := LineEdit {
+                            width: 110px;
+                            placeholder-text: "#3DA5F5";
+                            accepted(t) => { Bridge.choose-accent("#" + t); }
+                        }
+                    }
+                    Rectangle { height: 6px; }
+                    HLine { }
+                    SettingRow { title: "Folder colour"; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        for c[i] in Prefs.folder-colours: Dot { name: c.name; value: c.value; selected: Prefs.folder-colour == i; chosen => { Prefs.folder-colour = i; Bridge.setting-changed("folder-colour"); } }
+                    }
+                    Rectangle { height: 6px; }
+                    HLine { }
+                    SettingRow {
+                        title: "Icons";
+                        description: "Programs and shortcuts always show their own icon. Choose whether folders and documents use Cairn's icons or your system's.";
+                        Segmented {
+                            options: ["Cairn", "System"];
+                            selected: Prefs.system-icons ? 1 : 0;
+                            y: (parent.height - self.height) / 2;
+                            changed-to(i) => { Prefs.system-icons = i == 1; Bridge.setting-changed("system-icons"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Grid icon size";
+                        description: "Also Ctrl+mouse wheel over the files, or Ctrl+= and Ctrl+-.";
+                        Slider {
+                            width: 200px;
+                            minimum: 40;
+                            maximum: 176;
+                            value: LayoutData.grid-icon / 1px;
+                            changed(v) => { LayoutData.grid-icon = round(v) * 1px; }
+                            released(v) => { Bridge.setting-changed("grid-icon"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Font";
+                        FontBox {
+                            fonts: Prefs.fonts;
+                            current-value: Prefs.ui-font == "" ? "System default" : Prefs.ui-font;
+                            selected(v) => { Prefs.ui-font = v == "System default" ? "" : v; Bridge.setting-changed("ui-font"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Text size";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 10;
+                            maximum: 20;
+                            value: Prefs.text-size;
+                            edited(v) => { Prefs.text-size = v; Bridge.setting-changed("text-size"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Corners";
+                        Segmented {
+                            options: ["Square", "Rounded", "Extra round"];
+                            selected: Prefs.corners;
+                            y: (parent.height - self.height) / 2;
+                            changed-to(i) => { Prefs.corners = i; Bridge.setting-changed("corners"); }
+                        }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Compact density";
+                        description: "Smaller rows show more items at once.";
+                        checked: Prefs.compact;
+                        toggled(v) => { Prefs.compact = v; Bridge.setting-changed("compact"); }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Background picture";
+                        description: Prefs.wallpaper == "" ? "Shows one of your pictures behind the panels." : Prefs.wallpaper;
+                        TextButton { text: "Choose…"; y: (parent.height - self.height) / 2; clicked => { Bridge.pick-wallpaper(); } }
+                        if Prefs.wallpaper != "": TextButton { text: "Remove"; y: (parent.height - self.height) / 2; clicked => { Prefs.wallpaper = ""; Bridge.setting-changed("wallpaper"); } }
+                    }
+                    if Prefs.wallpaper != "": SettingRow {
+                        title: "Picture strength";
+                        Slider {
+                            width: 200px;
+                            minimum: 0.05;
+                            maximum: 0.6;
+                            value: Prefs.wallpaper-strength;
+                            released(v) => { Prefs.wallpaper-strength = v; Bridge.setting-changed("wallpaper-strength"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Start over";
+                        description: "Puts everything on this page back to how Cairn came. Files, tabs and other settings aren't touched.";
+                        TextButton { text: "Reset look"; y: (parent.height - self.height) / 2; clicked => { Bridge.reset-personalization(); } }
+                    }
+                }
+                if Prefs.section == 7: Page {
+                    title: "Layout & startup";
+                    subtitle: "What Cairn shows, where it shows it, and how it opens.";
+                    SettingRow {
+                        title: "When Cairn opens";
+                        description: "The window always opens fully on your screen.";
+                        Segmented {
+                            options: ["Maximised", "As last time", "Window"];
+                            selected: Prefs.window-start;
+                            y: (parent.height - self.height) / 2;
+                            changed-to(i) => { Prefs.window-start = i; Bridge.setting-changed("window-start"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Open with";
+                        Segmented {
+                            options: ["Last tabs", "Home", "A folder"];
+                            selected: Prefs.start-page;
+                            y: (parent.height - self.height) / 2;
+                            changed-to(i) => { Prefs.start-page = i; Bridge.setting-changed("start-page"); }
+                        }
+                    }
+                    if Prefs.start-page == 2: SettingRow {
+                        title: "Start folder";
+                        LineEdit { width: 300px; text: Prefs.start-folder; placeholder-text: "Paste a folder path"; edited(t) => { Prefs.start-folder = t; Bridge.setting-changed("start-folder"); } }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Your name";
+                        description: "Added to the greeting on Home.";
+                        LineEdit { width: 200px; text: Prefs.user-name; edited(t) => { Prefs.user-name = t; Bridge.setting-changed("user-name"); } }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Sidebar side";
+                        Segmented {
+                            options: ["Left", "Right"];
+                            selected: Prefs.sidebar-right ? 1 : 0;
+                            y: (parent.height - self.height) / 2;
+                            changed-to(i) => { Prefs.sidebar-right = i == 1; Bridge.setting-changed("layout"); }
+                        }
+                    }
+                    SettingRow { title: "Sidebar sections"; description: "Home and Settings always stay."; }
+                    ToggleRow { title: "Quick access"; checked: Prefs.side-quick; toggled(v) => { Prefs.side-quick = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Drives"; checked: Prefs.side-drives; toggled(v) => { Prefs.side-drives = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Workspaces"; checked: Prefs.side-workspaces; toggled(v) => { Prefs.side-workspaces = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Tools"; checked: Prefs.side-tools; toggled(v) => { Prefs.side-tools = v; Bridge.setting-changed("layout"); } }
+                    HLine { }
+                    SettingRow { title: "Home sections"; }
+                    ToggleRow { title: "Quick access"; checked: Prefs.home-quick; toggled(v) => { Prefs.home-quick = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Drives"; checked: Prefs.home-drives; toggled(v) => { Prefs.home-drives = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Recent"; checked: Prefs.home-recent; toggled(v) => { Prefs.home-recent = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Workspaces"; checked: Prefs.home-workspaces; toggled(v) => { Prefs.home-workspaces = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Tips"; checked: Prefs.home-tips; toggled(v) => { Prefs.home-tips = v; Bridge.setting-changed("layout"); } }
+                    HLine { }
+                    ToggleRow { title: "Status bar"; checked: Prefs.show-statusbar; toggled(v) => { Prefs.show-statusbar = v; Bridge.setting-changed("layout"); } }
+                    HLine { }
+                    SettingRow {
+                        title: "Command bar buttons";
+                        description: "Choose which groups appear on the command bar.";
+                    }
+                    ToggleRow { title: "Button labels"; checked: Prefs.toolbar-labels; toggled(v) => { Prefs.toolbar-labels = v; Bridge.setting-changed("toolbar-labels"); } }
+                    ToggleRow { title: "New folder / file"; checked: Prefs.tb-new; toggled(v) => { Prefs.tb-new = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Cut, copy and paste"; checked: Prefs.tb-clipboard; toggled(v) => { Prefs.tb-clipboard = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Rename"; checked: Prefs.tb-rename; toggled(v) => { Prefs.tb-rename = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Delete"; checked: Prefs.tb-delete; toggled(v) => { Prefs.tb-delete = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "View and sort"; checked: Prefs.tb-view; toggled(v) => { Prefs.tb-view = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Terminal"; checked: Prefs.tb-terminal; toggled(v) => { Prefs.tb-terminal = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Split view and preview"; checked: Prefs.tb-split; toggled(v) => { Prefs.tb-split = v; Bridge.setting-changed("toolbar"); } }
+                }
+                if Prefs.section == 1: Page {
+                    title: "Behaviour";
+                    subtitle: "How Cairn lists files and handles changes.";
+                    ToggleRow {
+                        title: "Show hidden files";
+                        description: "Hidden files are shown dimmed. Shortcut: Ctrl+H.";
+                        checked: Prefs.show-hidden;
+                        toggled(v) => { Prefs.show-hidden = v; Bridge.setting-changed("show-hidden"); }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Show file extensions";
+                        checked: Prefs.show-extensions;
+                        toggled(v) => { Prefs.show-extensions = v; Bridge.setting-changed("show-extensions"); }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "List folders before files";
+                        checked: Prefs.folders-first;
+                        toggled(v) => { Prefs.folders-first = v; Bridge.setting-changed("folders-first"); }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Show folder sizes automatically";
+                        description: "Measures subfolders in the background at low priority on local drives. Network and USB drives are measured only on request (right-click → Calculate size).";
+                        checked: Prefs.auto-folder-sizes;
+                        toggled(v) => { Prefs.auto-folder-sizes = v; Bridge.setting-changed("auto-folder-sizes"); }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Show Date created column";
+                        checked: LayoutData.show-created;
+                        toggled(v) => { LayoutData.show-created = v; Bridge.layout-changed(); }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Ask before moving items to the Recycle Bin";
+                        description: "Permanent deletion (Shift+Delete) always asks, because it cannot be undone.";
+                        checked: Prefs.confirm-recycle;
+                        toggled(v) => { Prefs.confirm-recycle = v; Bridge.setting-changed("confirm-recycle"); }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "When a file already exists";
+                        description: "Replacing always sends the existing file to the Recycle Bin first.";
+                        ComboBox {
+                            width: 200px;
+                            model: ["Ask me", "Keep both", "Skip"];
+                            current-index: Prefs.conflict-policy;
+                            selected => { Prefs.conflict-policy = self.current-index; Bridge.setting-changed("conflict-policy"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Default view for new tabs";
+                        Segmented {
+                            options: ["Details", "List", "Grid"];
+                            selected: Prefs.default-view;
+                            y: (parent.height - self.height) / 2;
+                            changed-to(i) => { Prefs.default-view = i; Bridge.setting-changed("default-view"); }
+                        }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Use GPU acceleration";
+                        description: "Smoother scrolling on very large or high-refresh screens, but the graphics driver adds roughly 100–150 MB of memory. Takes effect the next time Cairn starts.";
+                        checked: Prefs.gpu-rendering;
+                        toggled(v) => { Prefs.gpu-rendering = v; Bridge.setting-changed("gpu-rendering"); }
+                    }
+                }
+                if Prefs.section == 3: Page {
+                    title: "Search & index";
+                    subtitle: "Searching a folder always works without an index. An index makes name searches over the folders you choose return instantly. Cairn never indexes in the background on its own — it rebuilds only when you ask.";
+                    SettingRow {
+                        title: "Indexed folders";
+                        description: Prefs.index-status;
+                        TextButton {
+                            text: "Add open folder";
+                            has-icon: true;
+                            icon: Icons.plus;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { Bridge.index-add(); }
+                        }
+                        TextButton {
+                            text: "Rebuild index";
+                            primary: true;
+                            enabled: Prefs.index-roots.length > 0;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { Bridge.index-rebuild(); }
+                        }
+                    }
+                    SettingRow {
+                        title: "Index a whole drive";
+                        description: "Reads the drive's NTFS file table to list every file and folder, which takes about a minute per few million items. Windows asks for administrator approval for this one step; Cairn itself never runs as administrator. Uses the drive of the folder you have open.";
+                        TextButton {
+                            text: "Index whole drive…";
+                            y: (parent.height - self.height) / 2;
+                            clicked => { Bridge.index-drive(); }
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding: 6px;
+                            if Prefs.index-roots.length == 0: HorizontalLayout {
+                                padding: 10px;
+                                Text {
+                                    text: "No folders are indexed. Add a folder you search often, such as your projects or Documents folder.";
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            for r[i] in Prefs.index-roots: HorizontalLayout {
+                                height: 36px;
+                                padding-left: 10px;
+                                spacing: 10px;
+                                Glyph { source: Icons.folder; y: (parent.height - self.height) / 2; tint: Theme.category-color(0); }
+                                Text { text: r; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                IconButton {
+                                    icon: Icons.close;
+                                    size: 28px;
+                                    glyph-size: 12px;
+                                    tooltip: "Remove from index";
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => { Bridge.index-remove(i); }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 12px; }
+                    SettingRow {
+                        title: "Search worker threads";
+                        description: "More threads search faster on SSDs but use more CPU. 2 is a good default for laptops.";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 1;
+                            maximum: 8;
+                            value: Prefs.search-threads;
+                            edited(v) => { Prefs.search-threads = v; Bridge.setting-changed("search-threads"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Content search size limit (MB)";
+                        description: "Files larger than this are skipped when searching inside files.";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 1;
+                            maximum: 2048;
+                            value: Prefs.content-limit-mb;
+                            edited(v) => { Prefs.content-limit-mb = v; Bridge.setting-changed("content-limit-mb"); }
+                        }
+                    }
+                }
+                if Prefs.section == 4: Page {
+                    title: "Terminal";
+                    subtitle: "The built-in terminal (Ctrl+`) keeps several shells open in tabs. Choose another shell from its \"Shells\" menu at any time; nothing needs restarting.";
+                    Card {
+                        VerticalLayout {
+                            padding: 6px;
+                            for sh in Prefs.shells: ShellLine { shell: sh; }
+                        }
+                    }
+                    Rectangle { height: 8px; }
+                    SettingRow {
+                        title: "Add your own";
+                        description: "Any console program, for example  ssh me@server  or  C:\\tools\\myshell.exe";
+                        new-name := LineEdit { width: 120px; placeholder-text: "Name"; }
+                        new-cmd := LineEdit { width: 220px; placeholder-text: "Command"; accepted(t) => { Bridge.add-shell(new-name.text, t); } }
+                        TextButton { text: "Add"; y: (parent.height - self.height) / 2; clicked => { Bridge.add-shell(new-name.text, new-cmd.text); new-name.text = ""; new-cmd.text = ""; } }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Colours";
+                        ComboBox {
+                            width: 220px;
+                            model: Prefs.term-schemes;
+                            current-index: Prefs.term-scheme;
+                            selected => { Prefs.term-scheme = self.current-index; Bridge.setting-changed("terminal-colours"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Font";
+                        FontBox {
+                            fonts: Prefs.mono-fonts;
+                            current-value: Prefs.terminal-font == "" ? "System default" : Prefs.terminal-font;
+                            selected(v) => { Prefs.terminal-font = v == "System default" ? "" : v; Bridge.setting-changed("terminal-font"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Text size";
+                        description: "Also Ctrl+mouse wheel over the terminal.";
+                        Slider {
+                            width: 200px;
+                            minimum: 8;
+                            maximum: 28;
+                            value: Prefs.terminal-font-size;
+                            changed(v) => { Prefs.terminal-font-size = round(v * 2) / 2; }
+                            released(v) => { Bridge.setting-changed("terminal-font-size"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Separate terminal window";
+                        description: "The program \"Open terminal window here\" starts.";
+                        ComboBox {
+                            width: 220px;
+                            model: ["Windows Terminal", "PowerShell", "Command Prompt", "Custom command"];
+                            current-index: Prefs.terminal;
+                            selected => { Prefs.terminal = self.current-index; Bridge.setting-changed("terminal"); }
+                        }
+                    }
+                    if Prefs.terminal == 3: SettingRow {
+                        title: "Custom command";
+                        description: "Use {path} where the folder should go, e.g.  wezterm start --cwd {path}";
+                        LineEdit {
+                            width: 320px;
+                            text: Prefs.terminal-custom;
+                            edited(t) => { Prefs.terminal-custom = t; Bridge.setting-changed("terminal-custom"); }
+                        }
+                    }
+                }
+                if Prefs.section == 5: Page {
+                    title: "Previews";
+                    subtitle: "The preview pane (Alt+P) shows documents as pages, workbooks as sheets, pictures, text, archives and more. Find in a file with Ctrl+Alt+F, go to a page with Ctrl+G, zoom with Ctrl+mouse wheel.";
+                    ToggleRow {
+                        title: "Enable previews";
+                        checked: Prefs.previews-enabled;
+                        toggled(v) => { Prefs.previews-enabled = v; Bridge.setting-changed("previews-enabled"); }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Text preview limit (MB)";
+                        description: "Text, code and logs up to this size are previewed in full. Lines are read from disk as you scroll, so even 200 MB files use little memory.";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 1;
+                            maximum: 1024;
+                            value: Prefs.preview-limit-mb;
+                            edited(v) => { Prefs.preview-limit-mb = v; Bridge.setting-changed("preview-limit-mb"); }
+                        }
+                    }
+                }
+                if Prefs.section == 6: Page {
+                    title: "About Cairn";
+                    subtitle: "A fast, safe, developer-friendly file manager, written in Rust with Slint.";
+                    HorizontalLayout {
+                        spacing: 16px;
+                        Image { source: Icons.cairn; width: 56px; height: 56px; }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: "Cairn " + Prefs.version; color: Theme.text; font-size: Theme.font-title; font-weight: 600; }
+                            Text { text: "Find your way through your files."; color: Theme.text-muted; }
+                        }
+                    }
+                    Rectangle { height: 12px; }
+                    SettingRow {
+                        title: "Data folder";
+                        description: Prefs.data-dir;
+                        TextButton {
+                            text: "Open";
+                            y: (parent.height - self.height) / 2;
+                            clicked => { Bridge.open-data-dir(); }
+                        }
+                    }
+                    HLine { }
+                    Text {
+                        text: "Built with Rust, Slint, SQLite, cosmic-text, tiny-skia, hayro, the windows crate and others. See LICENSES.md in the installation folder.";
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                        font-size: Theme.font-small;
+                    }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        alignment: start;
+                        AboutSlint { width: 320px; height: 180px; }
+                    }
+                }
+            }
+        }
+    }
+}

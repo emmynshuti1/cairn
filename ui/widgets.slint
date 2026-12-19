@@ -1,0 +1,484 @@
+// Cairn's own controls. Standard inputs (LineEdit, CheckBox, ComboBox, Switch)
+// come from the Fluent style; everything that defines the product's look is here.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { TipArea } from "tooltip.slint";
+
+export component Glyph inherits Image {
+    in property <color> tint: Theme.text-muted;
+    width: Theme.icon-size;
+    height: Theme.icon-size;
+    colorize: tint;
+    image-fit: contain;
+    accessible-role: none;
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tooltip;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    in property <length> size: Theme.control-height;
+    in property <length> glyph-size: 16px;
+    in property <color> tint: Theme.text-muted;
+    in property <bool> tooltip-above: false;
+    callback clicked();
+    out property <bool> hovered: touch.has-hover;
+
+    width: size;
+    height: size;
+    border-radius: Theme.radius;
+    background: !enabled ? transparent : touch.pressed ? Theme.pressed : checked ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-enabled: enabled;
+    accessible-checked: checked;
+    accessible-action-default => { if enabled { clicked(); } }
+
+    Glyph {
+        source: icon;
+        width: glyph-size;
+        height: glyph-size;
+        tint: !root.enabled ? Theme.text-faint.with-alpha(0.5) : root.checked ? Theme.accent : root.tint;
+    }
+    // Hover works even when disabled, so the tooltip still explains the button.
+    touch := TipArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        tip: root.tooltip;
+        tip-above: root.tooltip-above;
+        clicked => { if root.enabled { root.clicked(); } }
+    }
+}
+
+// Command-bar button: icon with an optional text label.
+export component ToolButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> tooltip: label;
+    in property <bool> show-label: true;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: Theme.control-height;
+    min-width: Theme.control-height;
+    border-radius: Theme.radius;
+    background: !enabled ? transparent : touch.pressed ? Theme.pressed : checked ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+
+    HorizontalLayout {
+        padding-left: show-label ? 8px : 0px;
+        padding-right: show-label ? 10px : 0px;
+        spacing: 6px;
+        alignment: center;
+        Glyph {
+            source: root.icon;
+            y: (parent.height - self.height) / 2;
+            tint: !root.enabled ? Theme.text-faint.with-alpha(0.5) : root.danger ? Theme.danger : root.checked ? Theme.accent : Theme.text-muted;
+        }
+        if root.show-label: Text {
+            text: root.label;
+            color: !root.enabled ? Theme.text-faint : Theme.text;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+        }
+    }
+    touch := TipArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        tip: root.tooltip;
+        clicked => { if root.enabled { root.clicked(); } }
+    }
+}
+
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    callback clicked();
+
+    height: Theme.control-height;
+    min-width: max(84px, row.preferred-width + 28px);
+    border-radius: Theme.radius;
+    border-width: primary || danger ? 0px : 1px;
+    border-color: Theme.border-strong;
+    background: !enabled ? (primary || danger ? Theme.border : transparent)
+        : danger ? (touch.pressed ? Theme.danger.darker(0.25) : touch.has-hover ? Theme.danger.darker(0.1) : Theme.danger)
+        : primary ? (touch.pressed ? Theme.accent-strong.darker(0.15) : touch.has-hover ? Theme.accent-strong : Theme.accent)
+        : (touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.surface);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        if root.has-icon: Glyph {
+            source: root.icon;
+            y: (parent.height - self.height) / 2;
+            tint: root.primary || root.danger ? Theme.on-accent : Theme.text-muted;
+        }
+        Text {
+            text: root.text;
+            color: !root.enabled ? Theme.text-faint : root.primary || root.danger ? Theme.on-accent : Theme.text;
+            font-size: Theme.font-body;
+            font-weight: root.primary || root.danger ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Pill used for filters and toggles.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> dropdown: false;
+    callback clicked();
+
+    height: 28px;
+    width: row.preferred-width + 22px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: active ? Theme.accent : Theme.border-strong;
+    background: active ? Theme.selection : touch.has-hover ? Theme.hover : Theme.surface;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checked: active;
+    accessible-action-default => { clicked(); }
+
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        if root.has-icon: Glyph {
+            source: root.icon;
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            tint: root.active ? Theme.accent : Theme.text-muted;
+        }
+        Text {
+            text: root.text;
+            color: root.active ? Theme.text : Theme.text-muted;
+            font-size: Theme.font-small + 0.5px;
+            vertical-alignment: center;
+        }
+        if root.dropdown: Glyph {
+            source: Icons.chevron-down;
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ProgressBar inherits Rectangle {
+    in property <float> value;       // 0..1; negative = indeterminate
+    in property <color> bar-color: Theme.accent;
+    height: 4px;
+    border-radius: self.height / 2;
+    background: Theme.border;
+    clip: true;
+    if root.value >= 0: Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: root.bar-color;
+        animate width { duration: 180ms; }
+    }
+    if root.value < 0: Rectangle {
+        property <float> phase: Math.mod(animation-tick() / 1.4s, 1.0);
+        x: parent.width * (phase * 1.4 - 0.4);
+        width: parent.width * 0.4;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: root.bar-color;
+    }
+}
+
+// Horizontal usage meter for drives.
+export component UsageBar inherits Rectangle {
+    in property <float> value;
+    in property <bool> warn;
+    height: 5px;
+    border-radius: 2.5px;
+    background: Theme.border;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        border-radius: parent.border-radius;
+        background: root.warn ? Theme.danger : Theme.accent;
+    }
+}
+
+export component Card inherits Rectangle {
+    in property <bool> interactive: false;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked();
+    callback right-clicked(x: length, y: length);
+    border-radius: Theme.radius-large;
+    background: interactive && touch.has-hover ? Theme.hover : Theme.surface;
+    border-width: 1px;
+    border-color: interactive && touch.has-hover ? Theme.border-strong : Theme.border;
+    touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.right-clicked(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+    @children
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-small;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+}
+
+export component HLine inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+export component VLine inherits Rectangle {
+    width: 1px;
+    background: Theme.border;
+}
+
+// Text input with Cairn styling (used for the address bar, filters and search).
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> clearable: true;
+    in property <length> font-size: Theme.font-body;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(text: string);
+    callback accepted(text: string);
+    callback escape();
+    callback key(event: KeyEvent) -> EventResult;
+    public function focus-input() { input.focus(); input.select-all(); }
+    public function select-all() { input.select-all(); }
+    public function set-selection(a: int, b: int) { input.set-selection-offsets(a, b); }
+
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: input.has-focus ? Theme.surface : Theme.surface-alt;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    accessible-role: text-input;
+    accessible-label: placeholder;
+    accessible-value: text;
+
+    HorizontalLayout {
+        padding-left: has-icon ? 8px : 10px;
+        padding-right: 4px;
+        spacing: 6px;
+        if root.has-icon: Glyph {
+            source: root.icon;
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+        }
+        FocusScope {
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.escape(); return accept; }
+                return root.key(e);
+            }
+            Rectangle {
+                input := TextInput {
+                    accessible-role: none;
+                    color: Theme.text;
+                    font-size: root.font-size;
+                    vertical-alignment: center;
+                    single-line: true;
+                    selection-background-color: Theme.selection-strong;
+                    selection-foreground-color: Theme.text;
+                    edited => { root.edited(self.text); }
+                    accepted => { root.accepted(self.text); }
+                }
+                Text {
+                    visible: input.text == "";
+                    text: root.placeholder;
+                    color: Theme.text-faint;
+                    font-size: root.font-size;
+                    vertical-alignment: center;
+                    horizontal-alignment: left;
+                    x: 0;
+                    width: parent.width;
+                }
+            }
+        }
+        if root.clearable && input.text != "": IconButton {
+            icon: Icons.close;
+            size: 22px;
+            glyph-size: 12px;
+            y: (parent.height - self.height) / 2;
+            tooltip: "Clear";
+            clicked => { input.text = ""; root.edited(""); input.focus(); }
+        }
+    }
+}
+
+// Segmented control (e.g. view mode, settings choices).
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> selected;
+    callback changed-to(index: int);
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: Theme.surface-alt;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for opt[i] in root.options: Rectangle {
+            border-radius: Theme.radius - 2px;
+            background: i == root.selected ? Theme.raised : seg-touch.has-hover ? Theme.hover : transparent;
+            border-width: i == root.selected ? 1px : 0px;
+            border-color: Theme.border;
+            min-width: seg-text.preferred-width + 20px;
+            accessible-role: button;
+            accessible-label: opt;
+            accessible-checked: i == root.selected;
+            seg-text := Text {
+                text: opt;
+                color: i == root.selected ? Theme.text : Theme.text-muted;
+                font-size: Theme.font-body;
+                font-weight: i == root.selected ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            seg-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.selected = i; root.changed-to(i); }
+            }
+        }
+    }
+}
+
+// Toggle row used throughout Settings.
+export component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in-out property <bool> checked;
+    callback toggled(value: bool);
+    min-height: 52px;
+    accessible-role: checkbox;
+    accessible-label: title;
+    accessible-checked: checked;
+    accessible-action-default => { root.checked = !root.checked; root.toggled(root.checked); }
+    HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.title; color: Theme.text; font-size: Theme.font-body; }
+            if root.description != "": Text {
+                text: root.description;
+                color: Theme.text-muted;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+        }
+        Rectangle {
+            width: 40px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            background: root.checked ? Theme.accent : Theme.border-strong;
+            animate background { duration: 120ms; }
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: #FFFFFF;
+                y: 3px;
+                x: root.checked ? parent.width - self.width - 3px : 3px;
+                animate x { duration: 120ms; easing: ease-out; }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.checked = !root.checked; root.toggled(root.checked); }
+            }
+        }
+    }
+}
+
+export component Spinner inherits Rectangle {
+    in property <length> size: 16px;
+    width: size;
+    height: size;
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: Theme.accent;
+        stroke-width: 2.4px;
+        commands: "M12 3 A9 9 0 0 1 21 12";
+        transform-rotation: Math.mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+}
+
+// Empty / error state block.
+export component EmptyState inherits VerticalLayout {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> message;
+    in property <bool> error;
+    alignment: center;
+    spacing: 8px;
+    padding: 24px;
+    Glyph {
+        source: root.icon;
+        width: 40px;
+        height: 40px;
+        tint: root.error ? Theme.danger : Theme.text-faint;
+        x: (parent.width - self.width) / 2;
+    }
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.font-title;
+        font-weight: 600;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    if root.message != "": Text {
+        text: root.message;
+        color: Theme.text-muted;
+        font-size: Theme.font-body;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}

@@ -1,0 +1,781 @@
+// Preview pane: follows the active pane's selection. Documents are shown as
+// scrolling pages, spreadsheets as sheets, pictures zoom and pan, and text
+// reads lines lazily from disk. Everything with text can be searched, and a
+// page, line or row can be typed to go straight to it.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { TipArea } from "tooltip.slint";
+import { Glyph, IconButton, TextButton, Spinner, SectionTitle, HLine, EmptyState, Field } from "widgets.slint";
+import { PreviewData, Bridge, LayoutData, CodeLine, PageView, SheetLine, SheetCellView } from "state.slint";
+
+// Lies over a scrolling view: Ctrl+wheel zooms, a click gives the keyboard
+// to the preview, everything else goes to the view below.
+component ViewTouch inherits TouchArea {
+    callback zoomed(direction: int);
+    callback grabbed();
+    scroll-event(e) => {
+        if e.modifiers.control && e.delta-y != 0 {
+            root.zoomed(e.delta-y > 0 ? 1 : -1);
+            return accept;
+        }
+        return reject;
+    }
+    pointer-event(e) => { if e.kind == PointerEventKind.down { root.grabbed(); } }
+}
+
+global Zoom {
+    public function text(direction: int) {
+        PreviewData.text-zoom = clamp(PreviewData.text-zoom * (direction > 0 ? 1.1 : 1 / 1.1), 0.5, 4.0);
+    }
+}
+
+// Documents: pages below each other.
+component PagesView inherits Rectangle {
+    callback grabbed();
+    background: Theme.dark ? Theme.surface-alt.darker(0.15) : Theme.surface-alt.darker(0.06);
+    border-radius: 6px * Theme.corner-scale;
+    clip: true;
+
+    function report() { Bridge.pages-view(view.visible-width, view.visible-height, -view.content-y); }
+    function go(y: length) { view.content-y = -clamp(y, 0px, max(0px, PreviewData.pages-height - view.visible-height)); }
+
+    view := ScrollView {
+        content-width: max(self.visible-width, PreviewData.pages-width);
+        content-height: max(self.visible-height, PreviewData.pages-height);
+        changed visible-width => { root.report(); }
+        changed visible-height => { root.report(); }
+        scrolled => {
+            PreviewData.scroll-x = -self.content-x;
+            root.report();
+        }
+        for p in PreviewData.pages: Rectangle {
+            x: p.x;
+            y: p.y;
+            width: p.w;
+            height: p.h;
+            background: #FFFFFF;
+            border-width: 1px;
+            border-color: #00000030;
+            if p.image.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: p.image;
+                image-fit: fill;
+            }
+            if p.image.width == 0: Text {
+                text: p.number;
+                color: #B8BEC4;
+                font-size: 22px;
+            }
+            for m in p.marks: Rectangle {
+                x: m.x - 1px;
+                y: m.y;
+                width: m.w + 2px;
+                height: m.h;
+                border-radius: 2px;
+                background: m.current ? #FF8A0080 : #FFD84D70;
+                border-width: m.current ? 1px : 0px;
+                border-color: #E06A00;
+            }
+        }
+    }
+    touch := ViewTouch {
+        width: parent.width - 14px;
+        height: parent.height - 14px;
+        x: 0;
+        y: 0;
+        // Drag to move the page, like paper.
+        property <length> from-x;
+        property <length> from-y;
+        mouse-cursor: self.pressed ? grabbing : default;
+        changed pressed => {
+            self.from-x = view.content-x;
+            self.from-y = view.content-y;
+        }
+        moved => {
+            if self.pressed {
+                view.content-x = clamp(self.from-x + self.mouse-x - self.pressed-x, min(0px, view.visible-width - view.content-width), 0px);
+                view.content-y = clamp(self.from-y + self.mouse-y - self.pressed-y, min(0px, view.visible-height - view.content-height), 0px);
+                PreviewData.scroll-x = -view.content-x;
+                root.report();
+            }
+        }
+        zoomed(d) => { Bridge.preview-zoom-step(d); }
+        grabbed => { root.grabbed(); }
+        double-clicked => {
+            let old = PreviewData.zoom;
+            PreviewData.zoom = PreviewData.zoom <= 0 ? 1 : 0;
+            Bridge.preview-zoom-changed(old);
+        }
+    }
+    init => { root.report(); }
+    property <int> jump: PreviewData.jump-token;
+    changed jump => {
+        root.go(PreviewData.jump-y);
+        view.content-x = -clamp(PreviewData.jump-x, 0px, max(0px, PreviewData.pages-width - view.visible-width));
+        PreviewData.scroll-x = -view.content-x;
+        root.report();
+    }
+    property <int> nav: PreviewData.nav-token;
+    changed nav => {
+        let k = PreviewData.nav-key;
+        let y = -view.content-y;
+        root.go(k == "up" ? y - 60px : k == "down" ? y + 60px : k == "pageup" ? y - view.visible-height * 0.9 : k == "pagedown" ? y + view.visible-height * 0.9 : k == "home" ? 0px : PreviewData.pages-height);
+        root.report();
+    }
+}
+
+component CodeView inherits Rectangle {
+    callback grabbed();
+    property <length> fs: 11.5px * PreviewData.text-zoom;
+    property <length> line-h: 18px * PreviewData.text-zoom;
+    background: Theme.surface-alt;
+    border-radius: 6px * Theme.corner-scale;
+    clip: true;
+
+    function go(y: length) { list.content-y = -clamp(y, 0px, max(0px, list.content-height - list.visible-height)); }
+
+    list := ListView {
+        // Wide enough for long lines; scrolls sideways.
+        content-width: max(self.visible-width, 60px + 400 * root.fs * 0.62);
+        for line[i] in PreviewData.lines: Rectangle {
+            height: root.line-h;
+            if i == PreviewData.mark-row: Rectangle {
+                background: #FF8A0038;
+                border-width: 1px;
+                border-color: #FF8A0070;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                padding-left: 6px;
+                // Hex rows carry number 0: their offset column replaces it.
+                if line.number > 0: Text {
+                    width: 7 * root.fs * 0.62 + 8px;
+                    text: line.number;
+                    color: i == PreviewData.mark-row ? Theme.text : Theme.text-faint;
+                    font-family: Theme.mono-family;
+                    font-size: root.fs;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    for tok in line.tokens: Text {
+                        text: tok.text;
+                        font-family: Theme.mono-family;
+                        font-size: root.fs;
+                        vertical-alignment: center;
+                        color: tok.kind == 1 ? (Theme.dark ? #C792EA : #8A3FC7)
+                            : tok.kind == 2 ? (Theme.dark ? #A5D68A : #3D7A1F)
+                            : tok.kind == 3 ? Theme.text-faint
+                            : tok.kind == 4 ? (Theme.dark ? #F2A86F : #B5591A)
+                            : tok.kind == 5 ? (Theme.dark ? #7FC8F8 : #1F6FB5)
+                            : tok.kind == 6 ? Theme.text-muted
+                            : tok.kind == 7 ? (Theme.dark ? #F07A7A : #C03535)
+                            : Theme.text;
+                    }
+                }
+            }
+        }
+    }
+    ViewTouch {
+        width: parent.width - 14px;
+        height: parent.height - 14px;
+        x: 0;
+        y: 0;
+        zoomed(d) => { Zoom.text(d); }
+        grabbed => { root.grabbed(); }
+    }
+    property <int> token: PreviewData.row-token;
+    changed token => { root.go(PreviewData.jump-row * root.line-h - list.visible-height * 0.35); }
+    property <int> nav: PreviewData.nav-token;
+    changed nav => {
+        let k = PreviewData.nav-key;
+        let y = -list.content-y;
+        root.go(k == "up" ? y - 3 * root.line-h : k == "down" ? y + 3 * root.line-h : k == "pageup" ? y - list.visible-height * 0.95 : k == "pagedown" ? y + list.visible-height * 0.95 : k == "home" ? 0px : list.content-height);
+    }
+}
+
+// A spreadsheet: lettered columns, numbered rows, cells as Excel styles them.
+component SheetView inherits Rectangle {
+    callback grabbed();
+    property <float> zf: PreviewData.text-zoom;
+    property <length> gutter: 46px;
+    property <length> head: 22px;
+    background: #FFFFFF;
+    border-radius: 6px * Theme.corner-scale;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    function go(y: length) { list.content-y = -clamp(y, 0px, max(0px, list.content-height - list.visible-height)); }
+
+    // Grid lines between columns, behind the cells.
+    if PreviewData.sheet-grid: Rectangle {
+        y: root.head;
+        height: min(parent.height - root.head, list.content-height + list.content-y);
+        clip: true;
+        for c in PreviewData.columns: Rectangle {
+            x: root.gutter + (c.x + c.w) * 1px * root.zf + list.content-x - 1px;
+            width: 1px;
+            background: #E1E4E8;
+        }
+    }
+    list := ListView {
+        y: root.head;
+        height: parent.height - root.head;
+        content-width: max(self.visible-width, root.gutter + PreviewData.sheet-width * 1px * root.zf + 40px);
+        for line[r] in PreviewData.sheet-lines: Rectangle {
+            height: line.height * 1px * root.zf;
+            if r == PreviewData.mark-row && PreviewData.mark-column < 0: Rectangle { background: #FF8A0030; }
+            for s in line.rules: Rectangle {
+                x: root.gutter + s.x * 1px * root.zf;
+                y: parent.height - 1px;
+                width: s.w * 1px * root.zf;
+                height: 1px;
+                background: #E1E4E8;
+            }
+            for c in line.cells: Rectangle {
+                x: root.gutter + c.x * 1px * root.zf;
+                y: 0;
+                width: c.w * 1px * root.zf;
+                height: c.h * 1px * root.zf;
+                background: r == PreviewData.mark-row && c.column == PreviewData.mark-column ? #FFD08A : c.fill;
+                if c.text-w > c.w: Rectangle { x: 1px; width: c.text-w * 1px * root.zf - 2px; height: parent.height - 1px; background: #FFFFFF; }
+                Rectangle { y: 0; height: 1px; background: c.top; }
+                Rectangle { x: parent.width - 1px; width: 1px; background: c.right; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: c.bottom; }
+                Rectangle { x: 0; width: 1px; background: c.left; }
+                if c.text != "": Text {
+                    x: 4px * root.zf;
+                    width: max(1px, c.text-w * 1px * root.zf - 8px * root.zf);
+                    height: parent.height;
+                    text: c.text;
+                    color: c.color;
+                    font-size: c.size * 0.92px * root.zf;
+                    font-weight: c.bold ? 700 : 400;
+                    font-italic: c.italic;
+                    horizontal-alignment: c.align == 1 ? center : c.align == 2 ? right : left;
+                    vertical-alignment: c.wrap ? top : center;
+                    wrap: c.wrap ? word-wrap : no-wrap;
+                    overflow: c.wrap ? clip : elide;
+                    if c.underline: Rectangle { y: parent.height - 4px * root.zf; height: 1px; background: c.color; }
+                }
+            }
+            // Row number: stays put while scrolling sideways.
+            Rectangle {
+                x: -list.content-x;
+                width: root.gutter - 1px;
+                background: r == PreviewData.mark-row ? #FFE3B8 : #F3F4F6;
+                Text { text: line.number; color: #5F6872; font-size: 11px; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: #DADDE1; }
+            }
+        }
+    }
+    // Column letters
+    Rectangle {
+        y: 0;
+        height: root.head;
+        background: #F3F4F6;
+        clip: true;
+        for c in PreviewData.columns: Rectangle {
+            x: root.gutter + c.x * 1px * root.zf + list.content-x;
+            width: c.w * 1px * root.zf;
+            Text { text: c.name; color: #5F6872; font-size: 11px; }
+            Rectangle { x: parent.width - 1px; width: 1px; background: #DADDE1; }
+        }
+        Rectangle { x: 0; width: root.gutter - 1px; background: #E9EBEE; }
+        Rectangle { y: parent.height - 1px; height: 1px; background: #CDD2D7; }
+    }
+    ViewTouch {
+        width: parent.width - 14px;
+        height: parent.height - 14px;
+        x: 0;
+        y: 0;
+        zoomed(d) => { Zoom.text(d); }
+        grabbed => { root.grabbed(); }
+    }
+    property <int> token: PreviewData.row-token;
+    changed token => {
+        root.go(PreviewData.jump-y - list.visible-height * 0.35);
+        if PreviewData.mark-column >= 0 && (PreviewData.jump-x < -list.content-x || PreviewData.jump-x > -list.content-x + list.visible-width - 120px) {
+            list.content-x = -clamp(PreviewData.jump-x - 60px, 0px, max(0px, list.content-width - list.visible-width));
+        }
+    }
+    property <int> nav: PreviewData.nav-token;
+    changed nav => {
+        let k = PreviewData.nav-key;
+        let y = -list.content-y;
+        root.go(k == "up" ? y - 60px : k == "down" ? y + 60px : k == "pageup" ? y - list.visible-height * 0.95 : k == "pagedown" ? y + list.visible-height * 0.95 : k == "home" ? 0px : list.content-height);
+    }
+}
+
+// The tabs under a workbook.
+component SheetTabs inherits Flickable {
+    height: 28px;
+    content-width: max(self.width, tabs.preferred-width);
+    content-height: self.height;
+    tabs := HorizontalLayout {
+        x: 0;
+        alignment: start;
+        spacing: 3px;
+        for n[i] in PreviewData.sheets: Rectangle {
+            width: min(160px, tab-text.preferred-width + 22px);
+            border-radius: 5px * Theme.corner-scale;
+            background: i == PreviewData.sheet-index ? Theme.selection : tab.has-hover ? Theme.hover : transparent;
+            accessible-role: AccessibleRole.tab;
+            accessible-label: n;
+            tab-text := Text {
+                text: n;
+                color: i == PreviewData.sheet-index ? Theme.text : Theme.text-muted;
+                font-size: Theme.font-small;
+                font-weight: i == PreviewData.sheet-index ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            tab := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Bridge.preview-sheet(i); }
+            }
+        }
+    }
+}
+
+// A picture that fits the pane or zooms; drag the scrollbars or the
+// mouse wheel to pan, Ctrl+wheel to zoom, double-click to switch fit ↔ 100 %.
+component PictureView inherits Rectangle {
+    property <bool> fit: PreviewData.zoom <= 0;
+    property <length> natural-w: PreviewData.picture.width * 1px;
+    property <length> natural-h: PreviewData.picture.height * 1px;
+    background: Theme.surface-alt;
+    border-radius: 6px * Theme.corner-scale;
+    clip: true;
+    if root.fit: Image {
+        source: PreviewData.picture;
+        width: parent.width - 12px;
+        height: parent.height - 12px;
+        image-fit: contain;
+    }
+    if !root.fit: ScrollView {
+        content-width: max(self.visible-width, root.natural-w * PreviewData.zoom);
+        content-height: max(self.visible-height, root.natural-h * PreviewData.zoom);
+        Image {
+            x: max(0px, (parent.width - self.width) / 2);
+            y: max(0px, (parent.height - self.height) / 2);
+            source: PreviewData.picture;
+            width: root.natural-w * PreviewData.zoom;
+            height: root.natural-h * PreviewData.zoom;
+            image-rendering: PreviewData.zoom >= 3 ? pixelated : smooth;
+        }
+    }
+    TouchArea {
+        scroll-event(e) => {
+            if e.modifiers.control {
+                let base = root.fit ? min((root.width - 12px) / max(1px, root.natural-w), (root.height - 12px) / max(1px, root.natural-h)) : PreviewData.zoom;
+                PreviewData.zoom = clamp(base * (e.delta-y > 0 ? 1.2 : 1 / 1.2), 0.05, 16);
+                return accept;
+            }
+            return reject;
+        }
+        double-clicked => {
+            PreviewData.zoom = root.fit ? 1 : 0;
+        }
+    }
+}
+
+component ZoomBar inherits HorizontalLayout {
+    in property <bool> scaled;     // pictures and pages, not text
+    alignment: center;
+    spacing: 2px;
+    height: 30px;
+    function step(d: int) {
+        if PreviewData.kind == 10 {
+            Bridge.preview-zoom-step(d);
+        } else if root.scaled {
+            PreviewData.zoom = d == 0 ? 0 : PreviewData.zoom <= 0 ? (d > 0 ? 1 : 0.5) : clamp(d > 0 ? PreviewData.zoom * 1.25 : PreviewData.zoom / 1.25, 0.05, 16);
+        } else if d == 0 {
+            PreviewData.text-zoom = 1;
+        } else {
+            Zoom.text(d);
+        }
+    }
+    IconButton {
+        icon: Icons.minus;
+        size: 28px;
+        glyph-size: 14px;
+        tooltip: "Zoom out (Ctrl+wheel)";
+        clicked => { root.step(-1); }
+    }
+    Rectangle {
+        width: 46px;
+        border-radius: 4px * Theme.corner-scale;
+        background: pct.has-hover ? Theme.hover : transparent;
+        Text {
+            text: root.scaled ? (PreviewData.zoom <= 0 ? "Fit" : round(PreviewData.zoom * 100) + "%") : round(PreviewData.text-zoom * 100) + "%";
+            color: Theme.text-muted;
+            font-size: Theme.font-small;
+        }
+        pct := TipArea {
+            tip: root.scaled ? (PreviewData.zoom <= 0 ? "Show at 100 %" : "Fit to the pane") : "Back to 100 %";
+            mouse-cursor: pointer;
+            clicked => {
+                if root.scaled && PreviewData.zoom <= 0 {
+                    PreviewData.zoom = 1;
+                    Bridge.preview-zoom-changed(0);
+                } else {
+                    root.step(0);
+                }
+            }
+        }
+    }
+    IconButton {
+        icon: Icons.plus;
+        size: 28px;
+        glyph-size: 14px;
+        tooltip: "Zoom in (Ctrl+wheel)";
+        clicked => { root.step(1); }
+    }
+}
+
+// "Page [ 3 ] of 12": type a number and press Enter.
+component GoTo inherits HorizontalLayout {
+    spacing: 5px;
+    height: 30px;
+    Text {
+        text: PreviewData.unit;
+        color: Theme.text-muted;
+        font-size: Theme.font-small;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        width: max(38px, 9px * (PreviewData.page-count > 99999 ? 8 : PreviewData.page-count > 999 ? 6 : 4));
+        height: 24px;
+        y: 3px;
+        border-radius: 4px * Theme.corner-scale;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : Theme.border-strong;
+        background: input.has-focus ? Theme.surface : Theme.surface-alt;
+        accessible-role: text-input;
+        accessible-label: "Go to " + PreviewData.unit;
+        input := TextInput {
+            x: 4px;
+            width: parent.width - 8px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            single-line: true;
+            input-type: number;
+            color: Theme.text;
+            font-size: Theme.font-small;
+            accepted => { Bridge.preview-goto(self.text); self.select-all(); }
+            key-pressed(e) => {
+                if e.text == Key.Escape {
+                    self.text = max(1, PreviewData.page);
+                    self.clear-focus();
+                    return accept;
+                }
+                return reject;
+            }
+            changed has-focus => { if self.has-focus { self.select-all(); } }
+        }
+        TipArea {
+            enabled: !input.has-focus;
+            tip: "Type a " + (PreviewData.unit == "Line" ? "line" : PreviewData.unit == "Row" ? "row" : PreviewData.unit == "Slide" ? "slide" : "page") + " number and press Enter (Ctrl+G)";
+            mouse-cursor: text;
+            clicked => { input.focus(); }
+        }
+    }
+    Text {
+        text: "of " + PreviewData.page-count;
+        color: Theme.text-muted;
+        font-size: Theme.font-small;
+        vertical-alignment: center;
+    }
+    property <int> shown: PreviewData.page;
+    changed shown => { if !input.has-focus { input.text = max(1, self.shown); } }
+    init => { input.text = max(1, PreviewData.page); }
+    property <int> token: PreviewData.goto-token;
+    changed token => { input.focus(); }
+}
+
+component FindBar inherits Rectangle {
+    height: 36px;
+    border-radius: 6px * Theme.corner-scale;
+    background: Theme.surface-alt;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        field := Field {
+            horizontal-stretch: 1;
+            height: 28px;
+            has-icon: true;
+            icon: Icons.search;
+            placeholder: "Find in this file";
+            edited(t) => { Bridge.preview-find(t); }
+            accepted(t) => { Bridge.preview-find-step(1); }
+            escape => { Bridge.preview-find-close(); }
+        }
+        if PreviewData.find-status != "": Text {
+            text: PreviewData.find-status;
+            color: PreviewData.find-status == "No matches" ? Theme.danger : Theme.text-muted;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+        }
+        IconButton { icon: Icons.up; size: 28px; glyph-size: 13px; tooltip: "Previous match"; clicked => { Bridge.preview-find-step(-1); } }
+        IconButton { icon: Icons.down; size: 28px; glyph-size: 13px; tooltip: "Next match (Enter)"; clicked => { Bridge.preview-find-step(1); } }
+        IconButton { icon: Icons.close; size: 28px; glyph-size: 11px; tooltip: "Close find (Esc)"; clicked => { Bridge.preview-find-close(); } }
+    }
+    init => { field.focus-input(); }
+    property <int> token: PreviewData.find-token;
+    changed token => { field.focus-input(); }
+}
+
+export component PreviewPane inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.radius-large;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    property <bool> show-all-meta: false;
+    property <bool> is-picture: (PreviewData.kind == 1 || PreviewData.kind == 4) && PreviewData.picture.width > 0;
+    // Documents get the room; their details are one click away.
+    property <int> short-meta: root.scrolls ? 2 : 6;
+    property <bool> scrolls: PreviewData.kind == 2 || PreviewData.kind == 8 || PreviewData.kind == 10;
+
+    VerticalLayout {
+        // Header
+        Rectangle {
+            height: 44px;
+            background: Theme.surface-alt;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 6px;
+                spacing: 4px;
+                Glyph {
+                    source: Icons.preview;
+                    y: (parent.height - self.height) / 2;
+                    tint: Theme.accent;
+                }
+                Text {
+                    text: "Preview";
+                    color: Theme.text;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: LayoutData.preview-width >= 600px ? Icons.forward : Icons.back;
+                    tooltip: LayoutData.preview-width >= 600px ? "Make the preview narrower" : "Make the preview wider";
+                    y: (parent.height - self.height) / 2;
+                    clicked => {
+                        LayoutData.preview-width = LayoutData.preview-width >= 600px ? 330px : 760px;
+                        Bridge.layout-changed();
+                    }
+                }
+                if PreviewData.searchable: IconButton {
+                    icon: Icons.search;
+                    checked: PreviewData.find-open;
+                    tooltip: "Find in this file (Ctrl+Alt+F)";
+                    y: (parent.height - self.height) / 2;
+                    clicked => {
+                        if PreviewData.find-open { Bridge.preview-find-close(); } else { PreviewData.find-open = true; }
+                    }
+                }
+                if PreviewData.kind != 0 && PreviewData.kind != 6: IconButton {
+                    icon: Icons.external;
+                    tooltip: "Open with the default app";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { Bridge.preview-open(); }
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close preview (Alt+P)";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { LayoutData.preview-visible = false; Bridge.layout-changed(); }
+                }
+            }
+        }
+        HLine { }
+        if PreviewData.kind == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.preview;
+            title: "Nothing selected";
+            message: "Select a file to preview it here.";
+        }
+        if PreviewData.kind != 0: VerticalLayout {
+            vertical-stretch: 1;
+            padding: 12px;
+            spacing: 8px;
+            // Title block
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: 10px;
+                Glyph {
+                    source: Icons.for-category(PreviewData.category);
+                    width: 26px;
+                    height: 26px;
+                    tint: Theme.category-color(PreviewData.category);
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: PreviewData.title; color: Theme.text; font-weight: 600; overflow: elide; }
+                    Text { text: PreviewData.subtitle; color: Theme.text-muted; font-size: Theme.font-small; overflow: elide; }
+                }
+            }
+            if PreviewData.find-open: FindBar { }
+            // Body
+            keys := FocusScope {
+                vertical-stretch: 1;
+                min-height: 120px;
+                key-pressed(e) => {
+                    if e.modifiers.control && e.text == "f" { PreviewData.find-open = true; return accept; }
+                    if e.modifiers.control && e.text == "g" { Bridge.command("preview-goto"); return accept; }
+                    if e.modifiers.control && (e.text == "=" || e.text == "+") { Bridge.command("preview-zoom-in"); return accept; }
+                    if e.modifiers.control && e.text == "-" { Bridge.command("preview-zoom-out"); return accept; }
+                    if e.modifiers.control || e.modifiers.alt { return reject; }
+                    if e.text == Key.Escape { Bridge.command("focus-list"); return accept; }
+                    let k = e.text == Key.UpArrow ? "up" : e.text == Key.DownArrow ? "down" : e.text == Key.PageUp ? "pageup" : e.text == Key.PageDown || e.text == " " ? "pagedown" : e.text == Key.Home ? "home" : e.text == Key.End ? "end" : "";
+                    if k != "" && root.scrolls {
+                        PreviewData.nav-key = k;
+                        PreviewData.nav-token += 1;
+                        return accept;
+                    }
+                    return reject;
+                }
+                if PreviewData.loading: Spinner { size: 22px; }
+                if !PreviewData.loading && root.is-picture: PictureView { }
+                if !PreviewData.loading && PreviewData.kind == 4 && PreviewData.picture.width == 0: Glyph {
+                    source: Icons.for-category(PreviewData.category);
+                    width: 72px;
+                    height: 72px;
+                    tint: Theme.category-color(PreviewData.category);
+                }
+                if !PreviewData.loading && PreviewData.kind == 2: CodeView { grabbed => { keys.focus(); } }
+                if !PreviewData.loading && PreviewData.kind == 8: SheetView { grabbed => { keys.focus(); } }
+                if !PreviewData.loading && PreviewData.kind == 10: PagesView { grabbed => { keys.focus(); } }
+                if !PreviewData.loading && (PreviewData.kind == 5 || PreviewData.kind == 6 || PreviewData.kind == 7): VerticalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Glyph {
+                            source: PreviewData.kind == 5 ? Icons.folder-fill : PreviewData.kind == 6 ? Icons.select-all : Icons.info;
+                            width: 56px;
+                            height: 56px;
+                            tint: PreviewData.kind == 5 ? Theme.category-color(0) : Theme.text-faint;
+                        }
+                    }
+                    Text {
+                        text: PreviewData.message;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if PreviewData.kind == 7 && PreviewData.exact-state > 0: HorizontalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: PreviewData.exact-state == 2 ? "Opening…" : "Show it exactly";
+                            primary: true;
+                            enabled: PreviewData.exact-state == 1;
+                            clicked => { Bridge.preview-exact(); }
+                        }
+                    }
+                    if PreviewData.can-calc-size: HorizontalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: "Calculate size";
+                            has-icon: true;
+                            icon: Icons.calculator;
+                            clicked => { Bridge.preview-calc-size(); }
+                        }
+                    }
+                }
+            }
+            if !PreviewData.loading && PreviewData.kind == 8 && PreviewData.sheets.length > 1: SheetTabs { vertical-stretch: 0; }
+            // Page, zoom and view controls
+            if !PreviewData.loading && (root.is-picture || root.scrolls): HorizontalLayout {
+                vertical-stretch: 0;
+                alignment: center;
+                spacing: 4px;
+                if PreviewData.kind == 10 && PreviewData.page-count > 1: IconButton {
+                    icon: Icons.up;
+                    size: 28px;
+                    glyph-size: 13px;
+                    enabled: PreviewData.page > 1;
+                    tooltip: "Previous page";
+                    clicked => { Bridge.preview-page(-1); }
+                }
+                if PreviewData.kind == 10 && PreviewData.page-count > 1: IconButton {
+                    icon: Icons.down;
+                    size: 28px;
+                    glyph-size: 13px;
+                    enabled: PreviewData.page < PreviewData.page-count;
+                    tooltip: "Next page";
+                    clicked => { Bridge.preview-page(1); }
+                }
+                if PreviewData.searchable && PreviewData.page-count > 1: GoTo { }
+                ZoomBar { scaled: root.is-picture || PreviewData.kind == 10; }
+                if PreviewData.has-source && root.width >= 300px: IconButton {
+                    icon: Icons.code;
+                    size: 28px;
+                    glyph-size: 14px;
+                    checked: PreviewData.source-shown;
+                    tooltip: PreviewData.source-shown ? "Show the page" : "Show the source text";
+                    clicked => { Bridge.preview-toggle-source(); }
+                }
+            }
+            if !PreviewData.loading && PreviewData.kind != 7 && PreviewData.exact-state > 0: HorizontalLayout {
+                vertical-stretch: 0;
+                alignment: center;
+                spacing: 8px;
+                if PreviewData.exact-state == 2: Spinner { size: 14px; y: (parent.height - self.height) / 2; }
+                exact-link := Text {
+                    text: PreviewData.exact-state == 1 ? "Show exact layout" : PreviewData.exact-state == 2 ? "Asking your office suite for an exact copy…" : "Exact layout shown  ·  back to quick view";
+                    color: exact-touch.has-hover && PreviewData.exact-state != 2 ? Theme.accent : Theme.text-muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    height: 20px;
+                    exact-touch := TipArea {
+                        tip: "Opens the file read-only in your installed office program, in the background, and shows its own rendering here.";
+                        mouse-cursor: PreviewData.exact-state == 2 ? default : pointer;
+                        clicked => { Bridge.preview-exact(); }
+                    }
+                }
+            }
+            if PreviewData.notice != "": Text {
+                vertical-stretch: 0;
+                text: PreviewData.notice;
+                color: Theme.warning;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+            // Metadata (first rows; the rest on request)
+            if PreviewData.meta.length > 0: VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 3px;
+                HLine { }
+                Rectangle { height: 3px; }
+                for m[i] in PreviewData.meta: HorizontalLayout {
+                    visible: root.show-all-meta || i < root.short-meta;
+                    height: self.visible ? 19px : 0px;
+                    spacing: 10px;
+                    Text { text: m.key; color: Theme.text-faint; font-size: Theme.font-small; width: 92px; overflow: elide; }
+                    Text { text: m.value; color: Theme.text; font-size: Theme.font-small; overflow: elide; horizontal-stretch: 1; }
+                }
+                if PreviewData.meta.length > root.short-meta: Text {
+                    text: root.show-all-meta ? "Show less" : "Show all " + PreviewData.meta.length + " details";
+                    color: more.has-hover ? Theme.accent : Theme.text-muted;
+                    font-size: Theme.font-small;
+                    more := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.show-all-meta = !root.show-all-meta; }
+                    }
+                }
+            }
+        }
+    }
+}

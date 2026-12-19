@@ -1,0 +1,184 @@
+// Search: query, scope, visible filters, streaming results.
+
+import { ComboBox, CheckBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Glyph, Field, TextButton, Spinner, Segmented, Card, SectionTitle, HLine } from "widgets.slint";
+import { PaneState, SearchState, Bridge, FocusRequest, PaneData } from "state.slint";
+import { FileList } from "filelist.slint";
+
+export component SearchView inherits Rectangle {
+    in property <PaneState> state;
+    in property <SearchState> search;
+    in property <int> pane;
+    in property <bool> pane-active;
+    background: Theme.surface;
+    property <int> token: FocusRequest.search-token;
+    changed token => {
+        if PaneData.active-pane == root.pane { query.focus-input(); }
+    }
+    init => { query.focus-input(); }
+
+    function run() {
+        Bridge.search-run(root.pane, {
+            query: query.text,
+            scope: root.search.scope,
+            scope-index: scope.selected,
+            running: false,
+            summary: "",
+            type-filter: type-box.current-index,
+            size-filter: size-box.current-index,
+            date-filter: date-box.current-index,
+            content: content.text,
+            use-regex: regex.checked,
+            case-sensitive: case.checked,
+            include-hidden: hidden.checked,
+        });
+    }
+
+    VerticalLayout {
+        Rectangle {
+            background: Theme.surface-alt;
+            VerticalLayout {
+                padding: 12px;
+                padding-bottom: 10px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    query := Field {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        font-size: 14px;
+                        has-icon: true;
+                        icon: Icons.search;
+                        placeholder: "Search names…  try  report ext:pdf  size:>10mb  modified:<7d";
+                        text: root.search.query;
+                        edited => { root.run(); }
+                        accepted => { root.run(); }
+                        escape => {
+                            if root.search.running { Bridge.search-stop(root.pane); }
+                            else { FocusRequest.list-token += 1; }
+                        }
+                    }
+                    if !root.search.running: TextButton {
+                        text: "Search";
+                        primary: true;
+                        height: 36px;
+                        clicked => { root.run(); }
+                    }
+                    if root.search.running: TextButton {
+                        text: "Stop";
+                        height: 36px;
+                        has-icon: true;
+                        icon: Icons.stop;
+                        clicked => { Bridge.search-stop(root.pane); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    scope := Segmented {
+                        options: ["This folder & subfolders", "Indexed locations"];
+                        selected: root.search.scope-index;
+                        changed-to => { root.run(); }
+                    }
+                    type-box := ComboBox {
+                        width: 130px;
+                        model: ["Any type", "Folders", "Images", "Video", "Audio", "Documents", "Code", "Archives"];
+                        current-index: root.search.type-filter;
+                        selected => { root.run(); }
+                    }
+                    size-box := ComboBox {
+                        width: 120px;
+                        model: ["Any size", "< 1 MB", "> 1 MB", "> 100 MB", "> 1 GB"];
+                        current-index: root.search.size-filter;
+                        selected => { root.run(); }
+                    }
+                    date-box := ComboBox {
+                        width: 150px;
+                        model: ["Any date", "Today", "Last 7 days", "Last 30 days", "This year", "Older than a year"];
+                        current-index: root.search.date-filter;
+                        selected => { root.run(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    content := Field {
+                        width: 300px;
+                        has-icon: true;
+                        icon: Icons.documents;
+                        placeholder: "Contains text (text, code, .docx)";
+                        text: root.search.content;
+                        accepted => { root.run(); }
+                        edited(t) => { if t == "" { root.run(); } }
+                    }
+                    case := CheckBox {
+                        text: "Match case";
+                        checked: root.search.case-sensitive;
+                        toggled => { root.run(); }
+                    }
+                    regex := CheckBox {
+                        text: "Regex";
+                        checked: root.search.use-regex;
+                        toggled => { root.run(); }
+                    }
+                    hidden := CheckBox {
+                        text: "Include hidden";
+                        checked: root.search.include-hidden;
+                        toggled => { root.run(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 18px;
+                    if root.search.running: Spinner { size: 14px; y: 2px; }
+                    Text {
+                        text: root.search.summary != "" ? root.search.summary : "Scope: " + root.search.scope;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        HLine { }
+        Rectangle {
+            vertical-stretch: 1;
+            FileList {
+                state: root.state;
+                pane: root.pane;
+                pane-active: root.pane-active;
+                search-mode: true;
+            }
+            if root.state.files.length == 0 && !root.search.running && root.search.query == "" && root.search.content == "": Rectangle {
+                background: Theme.surface;
+                Card {
+                    width: min(parent.width - 48px, 560px);
+                    height: help.preferred-height;
+                    help := VerticalLayout {
+                        padding: 20px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Glyph { source: Icons.search; width: 20px; height: 20px; tint: Theme.accent; }
+                            Text { text: "Find anything in " + root.search.scope; color: Theme.text; font-size: Theme.font-title; font-weight: 600; overflow: elide; }
+                        }
+                        Text {
+                            text: "Results appear as they are found. Words must all appear in the name (in any order). You can also type filters directly:";
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                        SectionTitle { text: "EXAMPLES"; }
+                        Text { text: "invoice ext:pdf            PDFs with \"invoice\" in the name"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
+                        Text { text: "size:>500mb                files larger than 500 MB"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
+                        Text { text: "modified:<7d ext:rs        Rust files changed this week"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
+                        Text { text: "*.log                      wildcards match whole names"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
+                        Text { text: "type:image  type:folder    kinds: folder image video audio doc code archive"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,87 @@
+// Cairn design tokens. The colours are set from Rust (src/app/theme.rs) from
+// the chosen theme; the values here are the "Cairn Dark" defaults.
+
+export global Theme {
+    in-out property <bool> dark: true;
+    in property <bool> compact: false;
+    in property <float> text-scale: 1;      // Settings → Personalize → Text size
+    in property <float> corner-scale: 1;    // 0 square, 1 rounded, 1.7 extra round
+    in property <string> font-family: "Segoe UI Variable Text";
+    in property <string> mono-family: "Cascadia Mono";
+
+    in property <color> accent: #1FA393;
+    in property <color> accent-strong: #168577;
+    in property <color> on-accent: #FFFFFF;
+    in property <color> folder: #E3B04B;
+
+    in property <color> window: #141619;
+    in property <color> sidebar: #101214;
+    in property <color> surface: #1A1D21;
+    in property <color> surface-alt: #21252A;
+    in property <color> raised: #23282E;
+    in property <color> border: #2B3036;
+    in property <color> border-strong: #3A4048;
+    in property <color> text: #E7E9EC;
+    in property <color> text-muted: #9AA3AD;
+    in property <color> text-faint: #6E7781;
+    in property <color> hover: #262B31;
+    in property <color> pressed: #2E343B;
+    out property <color> selection: accent.with-alpha(dark ? 0.26 : 0.17);
+    out property <color> selection-strong: accent.with-alpha(dark ? 0.38 : 0.26);
+    out property <color> focus-ring: accent;
+    out property <color> danger: dark ? #F0675D : #C8372D;
+    out property <color> warning: dark ? #E8B04A : #A86E00;
+    out property <color> success: dark ? #4CC38A : #1E8A57;
+    out property <color> scrim: #00000080;
+    out property <color> shadow: dark ? #000000A0 : #1B1F2440;
+
+    // Category colours for file-type icons (index = FileCategory in Rust).
+    // 0 folder, 1 generic, 2 image, 3 video, 4 audio, 5 code, 6 text,
+    // 7 document, 8 spreadsheet, 9 presentation, 10 pdf, 11 archive,
+    // 12 executable, 13 font, 14 disk image, 15 shortcut
+    public pure function category-color(cat: int) -> color {
+        if cat == 0 { return folder; }
+        if cat == 2 { return dark ? #B48CF2 : #8A5CDB; }
+        if cat == 3 { return dark ? #F07A7A : #D24C4C; }
+        if cat == 4 { return dark ? #F28CC0 : #C94F8C; }
+        if cat == 5 { return dark ? #6FB3F2 : #2F7FCF; }
+        if cat == 6 { return dark ? #A9B4BF : #6B7680; }
+        if cat == 7 { return dark ? #7F9CF5 : #3D5FC9; }
+        if cat == 8 { return dark ? #5CCB8F : #23915A; }
+        if cat == 9 { return dark ? #F29B66 : #D06A2C; }
+        if cat == 10 { return dark ? #F0675D : #C8372D; }
+        if cat == 11 { return dark ? #C9A27A : #93693E; }
+        if cat == 12 { return dark ? #4CC3B0 : #13897A; }
+        if cat == 13 { return dark ? #D7A6F2 : #9C59C2; }
+        if cat == 14 { return dark ? #9DB0C3 : #5A7189; }
+        if cat == 15 { return dark ? #8FC1E8 : #3C7FB0; }
+        return dark ? #8C96A1 : #76808A;
+    }
+
+    // Distinct, muted hues for folder tiles in the storage treemap.
+    public pure function tile-color(i: int) -> color {
+        let k = Math.mod(i, 6);
+        if k == 0 { return dark ? #3FA7A0 : #2C8C86; }
+        if k == 1 { return dark ? #6C8FD9 : #4C6FBF; }
+        if k == 2 { return dark ? #C98B4A : #B0722F; }
+        if k == 3 { return dark ? #9B7BD4 : #7B5BB8; }
+        if k == 4 { return dark ? #5FAF6E : #3F8F4E; }
+        return dark ? #C96F8A : #AD4F6B;
+    }
+
+    // Typography
+    out property <length> font-small: 11.5px * text-scale;
+    out property <length> font-body: 13px * text-scale;
+    out property <length> font-title: 15px * text-scale;
+    out property <length> font-heading: 22px * text-scale;
+    out property <length> font-display: 28px * text-scale;
+
+    // Metrics
+    property <float> grow: max(1, text-scale);
+    out property <length> row-height: (compact ? 24px : 29px) * grow;
+    out property <length> control-height: (compact ? 28px : 32px) * grow;
+    out property <length> radius: 6px * corner-scale;
+    out property <length> radius-large: 10px * corner-scale;
+    out property <length> sidebar-row: (compact ? 26px : 30px) * grow;
+    out property <length> icon-size: 16px * grow;
+}

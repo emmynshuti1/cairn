@@ -1,0 +1,359 @@
+// Built-in terminal panel: shells in tabs, docked under the file panes.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { IconButton } from "widgets.slint";
+import { TipArea } from "tooltip.slint";
+import { Prefs } from "state.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+
+export struct TermSpan { text: string, col: int, cells: int, fg: color, bg: color, bold: bool, underline: bool }
+export struct TermLine { spans: [TermSpan] }
+export struct TermTab { title: string, detail: string, running: bool, active: bool }
+
+export global TermData {
+    in-out property <bool> visible;
+    in property <[TermTab]> tabs;
+    in property <[TermLine]> lines;
+    in property <int> cursor-row: -1;      // absolute line index (scrollback + screen)
+    in property <int> cursor-col;
+    in property <bool> cursor-visible: true;
+    in property <bool> running;
+    in property <color> background: #0F1214;
+    in-out property <length> panel-height: 260px;
+    in property <int> scroll-token;        // new output: follow it if already at the bottom
+    in property <int> jump-token;          // go to the bottom in any case
+    in-out property <int> focus-token;     // bumped to focus the terminal
+    // Selected text: (row, column) to (row, column), in either order.
+    in-out property <bool> has-selection;
+    in-out property <int> sel-row0;
+    in-out property <int> sel-col0;
+    in-out property <int> sel-row1;
+    in-out property <int> sel-col1;
+    public function clear-selection() { has-selection = false; }
+    callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
+    callback resized(cols: int, rows: int);
+    callback command(id: string);          // restart, close, cd-here, copy, paste, external
+    callback tab-select(index: int);
+    callback tab-close(index: int);
+    callback new-default();
+    callback menu(x: length, y: length);   // the list of shells
+}
+
+component VSplitter inherits Rectangle {
+    callback dragged(delta: length);
+    callback released();
+    height: 6px;
+    TipArea {
+        mouse-cursor: row-resize;
+        tip: "Drag to resize the terminal";
+        moved => { if self.pressed { root.dragged(self.mouse-y - self.pressed-y); } }
+        changed pressed => { if !self.pressed { root.released(); } }
+    }
+    Rectangle {
+        height: 1px;
+        y: 2px;
+        background: Theme.border;
+    }
+}
+
+component TabButton inherits Rectangle {
+    in property <TermTab> tab;
+    callback chosen();
+    callback closed();
+    width: min(190px, row.preferred-width);
+    height: 26px;
+    border-radius: 6px * Theme.corner-scale;
+    background: tab.active ? Theme.selection : touch.has-hover || close.hovered ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: tab.title;
+    accessible-item-selected: tab.active;
+    touch := TipArea {
+        tip: root.tab.detail;
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.middle { root.closed(); }
+        }
+    }
+    row := HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 3px;
+        spacing: 7px;
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3.5px;
+            background: root.tab.running ? Theme.success : Theme.text-faint;
+        }
+        Text {
+            text: root.tab.title;
+            color: root.tab.active ? Theme.text : Theme.text-muted;
+            font-size: Theme.font-small;
+            font-weight: root.tab.active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        close := IconButton {
+            icon: Icons.close;
+            size: 20px;
+            glyph-size: 9px;
+            y: (parent.height - self.height) / 2;
+            tooltip: "Close this terminal (Ctrl+Shift+W)";
+            clicked => { root.closed(); }
+        }
+    }
+}
+
+export component TerminalPanel inherits Rectangle {
+    property <length> font-size: Prefs.terminal-font-size * 1px;
+    property <length> line-h: round(root.font-size / 1px * 1.42) * 1px;
+    property <length> char-w: max(4px, measure.preferred-width / 20);
+    property <string> mono: Prefs.terminal-font == "" ? Theme.mono-family : Prefs.terminal-font;
+    // Columns and rows that fit; the shell is told when they change.
+    property <int> cols: max(20, floor((list.visible-width - 16px) / root.char-w));
+    property <int> rows: max(4, floor(list.visible-height / root.line-h));
+    changed cols => { TermData.resized(root.cols, root.rows); }
+    changed rows => { TermData.resized(root.cols, root.rows); }
+    init => { TermData.resized(root.cols, root.rows); }
+    property <length> bottom: min(0px, list.visible-height - list.content-height);
+    // New output is followed unless the user scrolled up to read.
+    property <bool> follow: true;
+
+    // The selection in reading order.
+    property <bool> forward: TermData.sel-row0 < TermData.sel-row1 || (TermData.sel-row0 == TermData.sel-row1 && TermData.sel-col0 <= TermData.sel-col1);
+    property <int> r0: forward ? TermData.sel-row0 : TermData.sel-row1;
+    property <int> c0: forward ? TermData.sel-col0 : TermData.sel-col1;
+    property <int> r1: forward ? TermData.sel-row1 : TermData.sel-row0;
+    property <int> c1: forward ? TermData.sel-col1 : TermData.sel-col0;
+
+    background: TermData.background;
+    border-radius: 8px * Theme.corner-scale;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.accent : Theme.border;
+    clip: true;
+
+    measure := Text {
+        visible: false;
+        text: "MMMMMMMMMMMMMMMMMMMM";
+        font-family: root.mono;
+        font-size: root.font-size;
+    }
+
+    VerticalLayout {
+        // Header: one tab per shell, "+" for a new one, "v" for the list.
+        Rectangle {
+            height: 34px;
+            background: Theme.surface-alt;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 4px;
+                tabs-flick := Flickable {
+                    horizontal-stretch: 1;
+                    content-width: max(self.width, tab-row.preferred-width);
+                    content-height: self.height;
+                    tab-row := HorizontalLayout {
+                        x: 0;
+                        spacing: 3px;
+                        alignment: start;
+                        for t[i] in TermData.tabs: VerticalLayout {
+                            alignment: center;
+                            TabButton {
+                                tab: t;
+                                chosen => { TermData.tab-select(i); }
+                                closed => { TermData.tab-close(i); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: Icons.plus;
+                                size: 26px;
+                                glyph-size: 13px;
+                                tooltip: "New terminal (Ctrl+Shift+T)";
+                                clicked => { TermData.new-default(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            chooser := Rectangle {
+                                height: 26px;
+                                width: chooser-row.preferred-width;
+                                border-radius: 6px * Theme.corner-scale;
+                                background: chooser-touch.pressed ? Theme.pressed : chooser-touch.has-hover ? Theme.hover : transparent;
+                                accessible-role: button;
+                                accessible-label: "Choose a shell";
+                                chooser-touch := TipArea {
+                                    tip: "Open PowerShell, Command Prompt, Git Bash, Ubuntu, Kali, Azure Cloud Shell…";
+                                    mouse-cursor: pointer;
+                                    clicked => { TermData.menu(chooser.absolute-position.x, chooser.absolute-position.y + chooser.height + 4px); }
+                                }
+                                chooser-row := HorizontalLayout {
+                                    padding-left: 9px;
+                                    padding-right: 8px;
+                                    spacing: 5px;
+                                    Text { text: "Shells"; color: Theme.text-muted; font-size: Theme.font-small; vertical-alignment: center; }
+                                    Image {
+                                        source: Icons.chevron-down;
+                                        colorize: Theme.text-muted;
+                                        width: 11px;
+                                        height: 11px;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                IconButton {
+                    icon: Icons.folder;
+                    tooltip: "Go to the current folder (cd)";
+                    enabled: TermData.running;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { TermData.command("cd-here"); }
+                }
+                IconButton {
+                    icon: Icons.paste;
+                    tooltip: "Paste (Ctrl+V)";
+                    enabled: TermData.running;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { TermData.command("paste"); }
+                }
+                IconButton {
+                    icon: Icons.copy;
+                    tooltip: TermData.has-selection ? "Copy the selected text (Ctrl+C)" : "Copy all output";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { TermData.command("copy"); }
+                }
+                IconButton {
+                    icon: Icons.refresh;
+                    tooltip: "Restart this shell in the current folder";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { TermData.command("restart"); }
+                }
+                IconButton {
+                    icon: Icons.external;
+                    tooltip: "Open in a separate terminal window";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { TermData.command("external"); }
+                }
+                IconButton {
+                    icon: Icons.chevron-down;
+                    tooltip: "Hide the terminal (Ctrl+`). The shells keep running.";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { TermData.command("close"); }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            focus := FocusScope {
+                key-pressed(e) => {
+                    // Ctrl+` hides the panel; everything else goes to the shell.
+                    if e.modifiers.control && e.text == "`" {
+                        TermData.command("close");
+                        return accept;
+                    }
+                    if TermData.key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt) {
+                        return accept;
+                    }
+                    return reject;
+                }
+                list := ListView {
+                    for line[i] in TermData.lines: Rectangle {
+                        height: root.line-h;
+                        for s in line.spans: Rectangle {
+                            x: 8px + s.col * root.char-w;
+                            width: s.cells * root.char-w;
+                            height: root.line-h;
+                            background: s.bg;
+                            Text {
+                                x: 0;
+                                height: root.line-h;
+                                text: s.text;
+                                font-family: root.mono;
+                                font-size: root.font-size;
+                                font-weight: s.bold ? 700 : 400;
+                                vertical-alignment: center;
+                                color: s.fg;
+                            }
+                            if s.underline: Rectangle { y: parent.height - 3px; height: 1px; background: s.fg; }
+                        }
+                        if TermData.has-selection && i >= root.r0 && i <= root.r1: Rectangle {
+                            x: 8px + (i == root.r0 ? root.c0 : 0) * root.char-w;
+                            width: ((i == root.r1 ? root.c1 : root.cols) - (i == root.r0 ? root.c0 : 0)) * root.char-w;
+                            height: root.line-h;
+                            background: Theme.accent.with-alpha(0.35);
+                        }
+                        if i == TermData.cursor-row && TermData.cursor-visible && TermData.running: Rectangle {
+                            x: 8px + TermData.cursor-col * root.char-w;
+                            width: focus.has-focus ? root.char-w : 1.5px;
+                            height: root.line-h - 3px;
+                            y: 1.5px;
+                            background: Theme.accent;
+                            opacity: focus.has-focus ? 0.6 : 0.9;
+                        }
+                    }
+                }
+                // Above the list: selecting text, right-click paste, Ctrl+wheel.
+                touch := TouchArea {
+                    width: parent.width - 14px;
+                    x: 0;
+                    mouse-cursor: text;
+                    property <int> at-row: max(0, floor((self.mouse-y - list.content-y) / root.line-h));
+                    property <int> at-col: clamp(round((self.mouse-x - 8px) / root.char-w), 0, root.cols);
+                    moved => {
+                        if self.pressed {
+                            TermData.sel-row1 = self.at-row;
+                            TermData.sel-col1 = self.at-col;
+                            TermData.has-selection = TermData.sel-row0 != TermData.sel-row1 || TermData.sel-col0 != TermData.sel-col1;
+                        }
+                    }
+                    double-clicked => {
+                        TermData.sel-row0 = self.at-row;
+                        TermData.sel-col0 = 0;
+                        TermData.sel-row1 = self.at-row;
+                        TermData.sel-col1 = root.cols;
+                        TermData.has-selection = true;
+                    }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down {
+                            focus.focus();
+                            if e.button == PointerEventButton.right {
+                                // Like Windows Terminal: copy a selection, else paste.
+                                TermData.command(TermData.has-selection ? "copy" : "paste");
+                            } else if e.button == PointerEventButton.left {
+                                TermData.has-selection = false;
+                                TermData.sel-row0 = self.at-row;
+                                TermData.sel-col0 = self.at-col;
+                            }
+                        }
+                    }
+                    scroll-event(e) => {
+                        if e.modifiers.control && e.delta-y != 0 {
+                            Prefs.terminal-font-size = clamp(Prefs.terminal-font-size + (e.delta-y > 0 ? 0.5 : -0.5), 8, 28);
+                            Prefs.changed-setting("terminal-font-size");
+                            return accept;
+                        }
+                        // Wheel up stops following; reaching the end resumes it.
+                        root.follow = e.delta-y <= 0 && list.content-y + e.delta-y <= root.bottom + root.line-h;
+                        return reject;
+                    }
+                }
+            }
+        }
+    }
+
+    changed visible => { if self.visible { focus.focus(); } }
+    property <int> scroll-token: TermData.scroll-token;
+    changed scroll-token => { if root.follow { list.content-y = root.bottom; } }
+    property <int> jump-token: TermData.jump-token;
+    changed jump-token => { root.follow = true; list.content-y = root.bottom; }
+    changed bottom => { if root.follow { list.content-y = root.bottom; } }
+    property <int> focus-token: TermData.focus-token;
+    changed focus-token => { focus.focus(); }
+}
+
+export { VSplitter }

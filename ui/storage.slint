@@ -1,0 +1,353 @@
+// Storage intelligence: treemap analysis and duplicate finder.
+
+import { ListView, CheckBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Glyph, Field, TextButton, Spinner, Segmented, Card, SectionTitle, HLine, VLine, UsageBar, ProgressBar, EmptyState } from "widgets.slint";
+import { StorageState, DupState, SizeRow, Bridge, TreeTile } from "state.slint";
+
+component SizeRowView inherits Rectangle {
+    in property <SizeRow> item;
+    in property <int> pane;
+    height: 58px;
+    border-radius: 6px * Theme.corner-scale;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: item.name + ", " + item.size;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => { Bridge.storage-open(root.pane, root.item.path, root.item.is-dir); }
+        clicked => { if root.item.is-dir && root.item.path != "" { Bridge.storage-crumb(root.pane, root.item.path); } }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && root.item.path != "" {
+                Bridge.place-context(root.item.path, root.item.is-dir ? "storage-dir" : "storage-file", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        Glyph {
+            source: Icons.for-category(root.item.category);
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            tint: Theme.category-color(root.item.category);
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                Text { text: root.item.name; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+                Text { text: root.item.size; color: Theme.text; font-weight: 600; font-size: Theme.font-small + 0.5px; }
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.border;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.item.share, 0, 1);
+                    border-radius: 2px;
+                    background: Theme.category-color(root.item.category);
+                }
+            }
+            Text { text: root.item.detail; color: Theme.text-faint; font-size: Theme.font-small - 0.5px; overflow: elide; }
+        }
+    }
+}
+
+export component StorageView inherits Rectangle {
+    in property <StorageState> storage;
+    in property <int> pane;
+    property <string> hovered-text;
+    background: Theme.surface;
+
+    VerticalLayout {
+        // Header
+        Rectangle {
+            background: Theme.surface-alt;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    path-field := Field {
+                        horizontal-stretch: 1;
+                        has-icon: true;
+                        icon: Icons.storage;
+                        placeholder: "Folder or drive to analyse, e.g. C:\\Users";
+                        text: root.storage.root;
+                        accepted(t) => { Bridge.storage-scan(root.pane, t); }
+                    }
+                    if !root.storage.running: TextButton {
+                        text: root.storage.has-data ? "Rescan" : "Analyse";
+                        primary: true;
+                        clicked => { Bridge.storage-scan(root.pane, path-field.text); }
+                    }
+                    if root.storage.running: TextButton {
+                        text: "Stop";
+                        has-icon: true;
+                        icon: Icons.stop;
+                        clicked => { Bridge.storage-stop(root.pane); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    if root.storage.running: Spinner { size: 14px; y: 2px; }
+                    Text {
+                        text: root.storage.running ? root.storage.progress : root.storage.summary;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.storage.drive-usage >= 0: HorizontalLayout {
+                        spacing: 8px;
+                        width: 280px;
+                        Text { text: root.storage.drive-text; color: Theme.text-muted; font-size: Theme.font-small; overflow: elide; }
+                        UsageBar { value: root.storage.drive-usage; width: 90px; y: (parent.height - self.height) / 2; warn: root.storage.drive-usage > 0.9; }
+                    }
+                }
+            }
+        }
+        HLine { }
+        if !root.storage.has-data && !root.storage.running: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.storage;
+            title: "See what's using your space";
+            message: "Choose a folder or drive above and select Analyse. Cairn measures every folder in the background, then shows a treemap, the largest folders and files, and a breakdown by file type. Nothing is changed on disk.";
+        }
+        if root.storage.has-data || root.storage.running: HorizontalLayout {
+            vertical-stretch: 1;
+            // Treemap
+            VerticalLayout {
+                horizontal-stretch: 3;
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 2px;
+                    height: 26px;
+                    for c[i] in root.storage.crumbs: HorizontalLayout {
+                        if i > 0: Glyph { source: Icons.chevron-right; width: 12px; height: 12px; y: 7px; tint: Theme.text-faint; }
+                        Rectangle {
+                            width: crumb-text.preferred-width + 12px;
+                            border-radius: 4px * Theme.corner-scale;
+                            background: crumb-touch.has-hover ? Theme.hover : transparent;
+                            crumb-text := Text {
+                                text: c.label;
+                                color: i == root.storage.crumbs.length - 1 ? Theme.text : Theme.text-muted;
+                                font-weight: i == root.storage.crumbs.length - 1 ? 600 : 400;
+                                vertical-alignment: center;
+                            }
+                            crumb-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Bridge.storage-crumb(root.pane, c.path); }
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.storage.total; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+                }
+                map := Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 6px * Theme.corner-scale;
+                    background: Theme.surface-alt;
+                    clip: true;
+                    changed width => { Bridge.storage-tile-size(root.pane, self.width, self.height); }
+                    changed height => { Bridge.storage-tile-size(root.pane, self.width, self.height); }
+                    init => { Bridge.storage-tile-size(root.pane, self.width, self.height); }
+                    for t in root.storage.tiles: Rectangle {
+                        x: t.x * map.width;
+                        y: t.y * map.height;
+                        width: t.w * map.width;
+                        height: t.h * map.height;
+                        Rectangle {
+                            x: 1px;
+                            y: 1px;
+                            width: parent.width - 2px;
+                            height: parent.height - 2px;
+                            border-radius: 3px;
+                            background: (t.is-dir ? Theme.tile-color(t.index) : Theme.category-color(t.category)).with-alpha(tt.has-hover ? 0.72 : (t.is-dir ? 0.5 : 0.32));
+                            border-width: tt.has-hover ? 1px : 0px;
+                            border-color: Theme.text;
+                        }
+                        if self.width > 60px && self.height > 30px: VerticalLayout {
+                            padding: 6px;
+                            spacing: 1px;
+                            alignment: start;
+                            Text { text: t.label; color: Theme.text; font-size: Theme.font-small; font-weight: 600; overflow: elide; }
+                            if parent.height > 46px: Text { text: t.size; color: Theme.text-muted; font-size: Theme.font-small - 1px; overflow: elide; }
+                        }
+                        tt := TouchArea {
+                            mouse-cursor: t.is-dir ? pointer : default;
+                            clicked => { Bridge.storage-tile(root.pane, t.index); }
+                            changed has-hover => {
+                                if self.has-hover { root.hovered-text = t.label + "  ·  " + t.size + (t.is-dir ? "  ·  click to open" : ""); }
+                            }
+                        }
+                    }
+                    if root.storage.running && root.storage.tiles.length == 0: VerticalLayout {
+                        alignment: center;
+                        Spinner { size: 24px; x: (parent.width - self.width) / 2; }
+                    }
+                }
+                Text {
+                    text: root.hovered-text != "" ? root.hovered-text : "Hover a block to see its size. Click a folder block to drill in.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    overflow: elide;
+                }
+            }
+            VLine { }
+            // Side lists
+            VerticalLayout {
+                horizontal-stretch: 2;
+                min-width: 260px;
+                padding: 12px;
+                spacing: 8px;
+                Segmented {
+                    options: ["Largest folders", "Largest files", "By type"];
+                    selected: root.storage.side-tab;
+                    changed-to(i) => { Bridge.storage-side-tab(root.pane, i); }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for row in root.storage.side-tab == 0 ? root.storage.folders : root.storage.side-tab == 1 ? root.storage.files : root.storage.types: SizeRowView {
+                        item: row;
+                        pane: root.pane;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DuplicatesView inherits Rectangle {
+    in property <DupState> dups;
+    in property <int> pane;
+    background: Theme.surface;
+
+    VerticalLayout {
+        Rectangle {
+            background: Theme.surface-alt;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    path-field := Field {
+                        horizontal-stretch: 1;
+                        has-icon: true;
+                        icon: Icons.duplicates;
+                        placeholder: "Folder to scan for duplicate files";
+                        text: root.dups.root;
+                        accepted(t) => { Bridge.dups-scan(root.pane, t); }
+                    }
+                    if !root.dups.running: TextButton {
+                        text: root.dups.has-data ? "Scan again" : "Find duplicates";
+                        primary: true;
+                        clicked => { Bridge.dups-scan(root.pane, path-field.text); }
+                    }
+                    if root.dups.running: TextButton {
+                        text: "Stop";
+                        has-icon: true;
+                        icon: Icons.stop;
+                        clicked => { Bridge.dups-stop(root.pane); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.dups.running: Spinner { size: 14px; y: 2px; }
+                    Text { text: root.dups.status; color: Theme.text-muted; font-size: Theme.font-small; overflow: elide; }
+                }
+            }
+        }
+        HLine { }
+        if !root.dups.has-data && !root.dups.running: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.duplicates;
+            title: "Find identical files";
+            message: "Cairn groups files by size, then compares fingerprints of their contents, so only files that are byte-for-byte identical are listed. Mark the copies you don't need and move them to the Recycle Bin — the operation can be undone.";
+        }
+        if root.dups.has-data && root.dups.groups.length == 0 && !root.dups.running: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.check;
+            title: "No duplicates found";
+            message: "Every file in this folder is unique.";
+        }
+        if root.dups.groups.length > 0: ListView {
+            vertical-stretch: 1;
+            for g[gi] in root.dups.groups: VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                Card {
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 0px;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-bottom: 4px;
+                            spacing: 10px;
+                            height: 28px;
+                            Text { text: g.count + " identical files · " + g.size + " each"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: g.wasted + " reclaimable"; color: Theme.warning; font-size: Theme.font-small; vertical-alignment: center; }
+                        }
+                        for f[fi] in g.files: Rectangle {
+                            height: 34px;
+                            border-radius: 5px * Theme.corner-scale;
+                            background: f.marked ? Theme.danger.with-alpha(0.10) : ft.has-hover ? Theme.hover : transparent;
+                            ft := TouchArea {
+                                double-clicked => { Bridge.dups-open(f.path); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 8px;
+                                spacing: 8px;
+                                CheckBox {
+                                    checked: f.marked;
+                                    toggled => { Bridge.dups-toggle(root.pane, gi, fi); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text { text: f.name; color: f.marked ? Theme.text-muted : Theme.text; overflow: elide; }
+                                    Text { text: f.folder; color: Theme.text-faint; font-size: Theme.font-small - 0.5px; overflow: elide; }
+                                }
+                                Text { text: f.modified; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if root.dups.groups.length > 0: Rectangle {
+            height: 52px;
+            background: Theme.surface-alt;
+            HLine { y: 0; }
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                TextButton { text: "Mark all but newest"; clicked => { Bridge.dups-mark(root.pane, 1); } }
+                TextButton { text: "Mark all but oldest"; clicked => { Bridge.dups-mark(root.pane, 2); } }
+                TextButton { text: "Clear marks"; enabled: root.dups.marked-count > 0; clicked => { Bridge.dups-mark(root.pane, 0); } }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.dups.marked-count > 0 ? root.dups.marked-count + " marked · " + root.dups.marked-size : "Nothing marked";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                TextButton {
+                    text: "Move marked to Recycle Bin";
+                    danger: true;
+                    enabled: root.dups.marked-count > 0;
+                    clicked => { Bridge.dups-delete(root.pane); }
+                }
+            }
+        }
+    }
+}

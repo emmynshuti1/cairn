@@ -1,0 +1,85 @@
+// One app-wide tooltip. Controls publish their tooltip through `TipArea`;
+// `TipLayer` (top of the window) shows a single bubble, clamped inside the
+// window. The tip hides when the pointer leaves, on any press, after a few
+// seconds, and whenever Rust calls Tip.hide (navigation, menus, dialogs).
+
+import { Theme } from "theme.slint";
+
+export global Tip {
+    in-out property <string> text;
+    in-out property <length> ax;      // anchor centre x (window coordinates)
+    in-out property <length> ay;      // anchor top y
+    in-out property <length> ah;      // anchor height
+    in-out property <bool> above;
+    in-out property <int> owner;      // 0 = nobody
+    in-out property <int> next-id;
+    in-out property <bool> shown;
+    public function hide() {
+        owner = 0;
+        shown = false;
+    }
+}
+
+// A TouchArea that also shows a tooltip while hovered.
+export component TipArea inherits TouchArea {
+    in property <string> tip;
+    in property <bool> tip-above;
+    property <int> my-id;
+    changed has-hover => {
+        if self.has-hover && root.tip != "" {
+            Tip.next-id += 1;
+            root.my-id = Tip.next-id;
+            Tip.owner = root.my-id;
+            Tip.text = root.tip;
+            Tip.shown = false;
+            Tip.ax = self.absolute-position.x + self.width / 2;
+            Tip.ay = self.absolute-position.y;
+            Tip.ah = self.height;
+            Tip.above = root.tip-above;
+        } else if root.my-id != 0 && Tip.owner == root.my-id {
+            Tip.hide();
+        }
+    }
+    changed pressed => {
+        if self.pressed { Tip.hide(); }
+    }
+    changed tip => {
+        if root.my-id != 0 && Tip.owner == root.my-id { Tip.text = root.tip; }
+    }
+}
+
+export component TipLayer inherits Rectangle {
+    // Show after a short pause; never linger.
+    Timer {
+        interval: 550ms;
+        running: Tip.owner != 0 && !Tip.shown;
+        triggered => { Tip.shown = true; }
+    }
+    Timer {
+        interval: 6s;
+        running: Tip.shown;
+        triggered => { Tip.hide(); }
+    }
+    if Tip.shown && Tip.owner != 0 && Tip.text != "": Rectangle {
+        property <length> w: min(lbl.preferred-width + 18px, 360px);
+        property <bool> up: Tip.above || Tip.ay + Tip.ah + self.height + 12px > root.height;
+        width: w;
+        height: lbl.preferred-height + 10px;
+        x: max(6px, min(Tip.ax - w / 2, root.width - w - 6px));
+        y: up ? max(4px, Tip.ay - self.height - 6px) : Tip.ay + Tip.ah + 6px;
+        background: Theme.dark ? #3A4149 : #1F2429;
+        border-radius: 5px * Theme.corner-scale;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.shadow;
+        accessible-role: none;
+        lbl := Text {
+            x: 9px;
+            width: parent.width - 18px;
+            text: Tip.text;
+            color: #F2F4F6;
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+}
