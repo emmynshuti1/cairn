@@ -37,7 +37,7 @@ See [docs/PRODUCT_IMPROVEMENTS.md](docs/PRODUCT_IMPROVEMENTS.md) for the reasoni
 ## Install
 
 * **Installer:** run `cairn-setup.exe` from the [releases page](https://github.com/emmynshuti1/cairn/releases/latest). It installs for your user account into `%LOCALAPPDATA%\Programs\Cairn` (no administrator rights), adds a Start menu shortcut, an *Apps & features* entry and optionally *Open in Cairn* on folders. Uninstall from *Apps & features*; your settings are kept. Options (`/x` or `--x`): `silent`, `dry-run`, `dir=<folder>`, `no-context-menu`, `log=<file>`, `uninstall`.
-* **Linux:** unpack `cairn-0.3.0-linux-x86_64.tar.gz` and run `./install.sh` (installs for your user only).
+* **Linux:** unpack `cairn-0.3.1-linux-x86_64.tar.gz` and run `./install.sh` (installs for your user only).
 * **macOS:** no download yet. The automatic tests pass on an Apple-silicon Mac, but nobody has used Cairn on one by hand, and the app isn't notarised by Apple.
 * **Portable:** copy `cairn.exe` anywhere. Put an empty file named `cairn.portable` next to it to keep settings in a `data` folder beside the executable instead of `%APPDATA%\Cairn`.
 

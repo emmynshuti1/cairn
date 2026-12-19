@@ -14,7 +14,13 @@ _Last updated: 2026-12-18_
 | 6. Storage intelligence and previews | ✅ treemap, largest folders/files, by type, folder sizes, duplicates; previews for images, text/code (highlighted), PDF (Windows engine), .docx text, thumbnails + metadata |
 | 7. Productivity and innovative features | ✅ operation queue (pause/resume/cancel/retry), safe Replace, honest undo, command palette, remappable shortcuts, terminal + command runner, path formats, native Windows menu, external drops |
 | 8. Testing, debugging, optimisation | ✅ unit tests, end-to-end `--self-test`, performance check, visual review; bugs found and fixed are listed below |
-| 9. Windows executable and installer | ✅ (v0.3.0) `dist\cairn.exe` (icon, version info, manifest), `dist\cairn-setup.exe` (18 MB, compressed payload), portable zip + SHA-256 sums via `scripts/package.ps1` |
+| 9. Windows executable and installer | ✅ (v0.3.1) `dist\cairn.exe` (icon, version info, manifest), `dist\cairn-setup.exe` (18 MB, compressed payload), portable zip + SHA-256 sums via `scripts/package.ps1` |
+
+## Version 0.3.1 (2026-12-19)
+
+- Undo of a delete works in folders opened by their 8.3 short name, and never restores a "~" file under another name.
+- Quick access shows the home folder on systems without Desktop, Documents and similar folders.
+- The automatic tests run on Windows, macOS and Linux for every release.
 
 ## Version 0.3.0 (second update round, 2026-12-18/19)
 
@@ -118,7 +124,7 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 | v0.2 compile | Terminal height bound to window height (layout loop) | Height clamped while dragging instead |
 
 ## Testing results
-See `docs/TESTING_REPORT.md`. Latest (v0.3.0): engine 135/135 on Windows (+3 opt-in) and 111/111 on macOS and Linux, controller 12/12, installer 3/3, end-to-end self-test 36/36 on Windows, on Linux (Ubuntu 24.04) and on GitHub's Apple-silicon Mac.
+See `docs/TESTING_REPORT.md`. Latest (v0.3.1): engine 135/135 on Windows (+3 opt-in) and 111/111 on macOS and Linux, controller 12/12, installer 3/3, end-to-end self-test 36/36 on Windows, on Linux (Ubuntu 24.04) and on GitHub's Apple-silicon Mac.
 
 ## Architectural decisions
 1. **Rust + Slint + windows crate + SQLite**, no async runtime; long-lived worker threads with channels; results return to the UI thread with `invoke_from_event_loop` and a thread-local controller (`with_app`/`post`).

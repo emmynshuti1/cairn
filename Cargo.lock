@@ -616,7 +616,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cairn"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arboard",
  "cosmic-text",
@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-setup"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "embed-resource",
  "miniz_oxide 0.8.9",

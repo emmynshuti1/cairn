@@ -2,7 +2,7 @@
 
 _Machine: Windows 11 Enterprise (build 26300), 8 logical CPUs, 16 GB RAM, NVMe SSD, display scaling 150 %. Toolchain: Rust 1.100.1 (MSVC), Slint 1.19.1. All builds used two parallel jobs._
 
-## 1. Summary (v0.3.0)
+## 1. Summary (v0.3.1)
 
 | Suite | Command | Result |
 | --- | --- | --- |
@@ -10,11 +10,11 @@ _Machine: Windows 11 Enterprise (build 26300), 8 logical CPUs, 16 GB RAM, NVMe S
 | UI-controller unit tests | `cargo test -j 2 --bin cairn` | **12 passed**, 0 failed |
 | End-to-end self-test (Windows, debug) | `cairn --self-test` | **36 / 36** |
 | End-to-end self-test (Windows, release) | `dist\cairn.exe --self-test` | **36 / 36** |
-| End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from `dist\cairn-0.3.0-linux-x86_64.tar.gz` | **36 / 36**; `install.sh` and `--remove` tried in a temporary home folder |
+| End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from `dist\cairn-0.3.1-linux-x86_64.tar.gz` | **36 / 36**; `install.sh` and `--remove` tried in a temporary home folder |
 | Engine unit tests (macOS, Linux) | `cargo test --lib` on GitHub's machines | **111 passed**, 0 failed, 2 ignored (tests of Windows features are left out) |
 | End-to-end self-test (macOS, Apple silicon) | `cairn --self-test` on GitHub's Mac | **36 / 36**; not yet used by hand on a Mac |
 | Installer unit tests | `cargo test --release -p cairn-setup` | **3 passed** |
-| Installer | dry run, then a real uninstall of v0.2.0 and install of v0.3.0 | done on the owner's PC; settings kept; Apps & features, Start menu shortcut (Ctrl+Alt+E) and "Open in Cairn" checked |
+| Installer | dry run, then a real uninstall of v0.2.0 and install of v0.3.0; the same steps for v0.3.0 to v0.3.1 | done on the owner's PC; settings kept; Apps & features, Start menu shortcut (Ctrl+Alt+E) and "Open in Cairn" checked |
 | Whole-drive index | elevated run on C: | **2,375,722 items** indexed after the owner approved the Windows prompt. The first storage format took about 2 minutes and 788 MB; the final one, run again for real: **2,378,951 items, 145 MB** |
 
 ### What was checked for each v0.3.0 change
