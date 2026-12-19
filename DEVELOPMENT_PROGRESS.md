@@ -114,6 +114,7 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 - **Document pages** are Cairn's own layout: line and page breaks can differ from Word's. Text in columns runs in one column. 3-D charts are drawn flat. Pictures and charts inside Excel sheets aren't shown.
 - **Old formats:** password-protected files and those from before Office 97 can't be read. `.ppt` shapes other than the common ones are drawn as boxes.
 - **RAR** is read-only and needs Windows 11, macOS, 7-Zip or UnRAR to unpack.
+- **7z files made by Cairn** open in 7-Zip, Windows 11 and Cairn itself, but the `tar` that comes with macOS (and other old versions of libarchive) calls them damaged. Use ZIP for people with a Mac.
 - **Index:** changes made while Cairn was closed are found on NTFS drives; elsewhere at the next rebuild.
 - **Linux/macOS:** no Explorer menu, drag-out, media details, Cloud Shell or system-wide shortcut.
 

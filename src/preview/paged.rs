@@ -162,9 +162,12 @@ mod tests {
     fn charts_diagrams_equations_and_sections_are_drawn() {
         let d = sample("equations.docx");
         let Source::Scenes(pages) = &d.source else { panic!() };
-        let find = |t: &str| !d.find(t, 5, &AtomicBool::new(false)).is_empty();
-        // SmartArt's texts, and nothing left as a labelled box
-        assert!(find("Step 2") && !find("open the file to see it"));
+        let count = |t: &str| d.find(t, 9, &AtomicBool::new(false)).len();
+        let find = |t: &str| count(t) > 0;
+        // SmartArt's texts (a wider substitute font may wrap "Step 2"), and
+        // nothing left as a labelled box
+        assert!(!find("open the file to see it"));
+        assert_eq!(count("Step"), 3);
         // Turned table headings
         assert!(pages.iter().flat_map(|p| &p.items).filter(|i| matches!(i, super::scene::Item::Turned { .. })).count() >= 2);
         // Portrait first, landscape last

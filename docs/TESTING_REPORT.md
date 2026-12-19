@@ -25,7 +25,7 @@ _Machine: Windows 11 Enterprise (build 26300), 8 logical CPUs, 16 GB RAM, NVMe S
 | Columns | Self-test sorts by two columns; unit tests for every column's order, groups and stored layout; snapshots of the column menu and of groups |
 | New file | Self-test creates a Python file through the window; unit tests open the new Word, Excel, PowerPoint and ZIP files again |
 | Filter with subfolders | Self-test finds a file that exists only two folders down, and loses it when the filter is cleared |
-| Archives | Unit tests create, list, change and unpack every format, with and without passwords, and exchange files with the system's `tar` in both directions. Self-test makes a protected 7z and opens it with its password |
+| Archives | Unit tests create, list, change and unpack every format, with and without passwords, and exchange files with the system's `tar` in both directions (on a Mac without 7z, which Apple's `tar` refuses). 7-Zip's own test finds a 7z made by Cairn in order. Self-test makes a protected 7z and opens it with its password |
 | Index | Unit tests on temporary folders, with the real change journal of drive C: new, renamed, changed and deleted files. **Not** repeated on a whole drive since the new format |
 | Charts, SmartArt, equations, turned text, page sizes | Ten kinds of charts in two sizes; equations, SmartArt, turned table text and a landscape section made with Word; a turned box and upward text made with PowerPoint; looked at page by page |
 | Old formats | Files saved by Word, Excel and PowerPoint in their 97–2003 formats; 120 damaged copies of them are refused or read in part, without a crash |

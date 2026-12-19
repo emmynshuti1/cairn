@@ -176,7 +176,7 @@ impl App {
         }
         let no_bin = [&c.left, &c.right].into_iter().any(|d| !cairn::fs::recycle::has_recycle_bin(d));
         if !plan.delete_right.is_empty() && !cairn::fs::recycle::has_recycle_bin(&c.right) {
-            return self.error("This drive has no Recycle Bin, so Cairn won't mirror to it: extra files would be lost for good. Use \"Copy to the right\" instead.");
+            return self.error("This drive has no Recycle Bin, so Cairn won't mirror to it: extra files would be lost for good. Use \"Update the right\" instead.");
         }
         let detail = if no_bin { "One of the drives has no Recycle Bin: older versions there are replaced for good." } else { "Older versions go to the Recycle Bin, and you can undo this." };
         let danger = no_bin || !plan.delete_right.is_empty();

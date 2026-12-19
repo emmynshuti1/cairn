@@ -95,7 +95,7 @@ The arrow in the header widens the pane; drag the divider for any width. Online-
 
 Protected archives ask for their password; it is kept only until you close Cairn. RAR archives are read-only, and unpacking them uses the program that comes with Windows 11 and macOS, or 7-Zip or UnRAR if installed.
 
-**Compress…** (right-click) makes ZIP, 7z or TAR archives, ZIP and 7z also with a password (AES-256).
+**Compress…** (right-click) makes ZIP, 7z or TAR archives, ZIP and 7z also with a password (AES-256). Choose ZIP for people with a Mac: its built-in tools can't open these 7z files.
 
 ## Selecting with the mouse
 
