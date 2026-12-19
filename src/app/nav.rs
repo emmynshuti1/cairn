@@ -696,10 +696,14 @@ impl App {
         if self.db.get_bool("seeded-quick-access", false) {
             return;
         }
-        for k in [KnownFolder::Desktop, KnownFolder::Documents, KnownFolder::Downloads, KnownFolder::Pictures, KnownFolder::Music, KnownFolder::Videos] {
-            if let Some(p) = shell::known_folder(k) {
-                self.db.add_bookmark(&p, &display_name(&p));
-            }
+        let usual = [KnownFolder::Desktop, KnownFolder::Documents, KnownFolder::Downloads, KnownFolder::Pictures, KnownFolder::Music, KnownFolder::Videos];
+        let mut places: Vec<PathBuf> = usual.into_iter().filter_map(shell::known_folder).collect();
+        if places.is_empty() {
+            // A minimal Linux system has none of these folders.
+            places.extend(shell::known_folder(KnownFolder::Home));
+        }
+        for p in places {
+            self.db.add_bookmark(&p, &display_name(&p));
         }
         self.db.set_bool("seeded-quick-access", true);
     }
