@@ -499,6 +499,7 @@ fn hook_window_events(ui: &AppWindow) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
     let queue: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
     let pointer = std::cell::Cell::new((0.0f32, 0.0f32));
+    let weak = ui.as_weak();
     ui.window().on_winit_window_event(move |w, ev| {
         match ev {
             winit::event::WindowEvent::HoveredFile(_) => with_app(|a| {
@@ -509,6 +510,12 @@ fn hook_window_events(ui: &AppWindow) {
                 };
                 a.ui().global::<Dialogs>().set_drag_label(label.into());
             }),
+            // Known before the text field loses the keyboard because of it.
+            winit::event::WindowEvent::Focused(on) => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.global::<FocusRequest>().set_window_active(*on);
+                }
+            }
             winit::event::WindowEvent::HoveredFileCancelled => with_app(|a| a.drag_ended()),
             winit::event::WindowEvent::CursorMoved { position, .. } => pointer.set((position.x as f32, position.y as f32)),
             winit::event::WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. } => leave_field(w, pointer.get()),
@@ -543,6 +550,13 @@ fn hook_window_events(ui: &AppWindow) {
             }
         });
     });
+}
+
+/// What happens when the window comes to the front or goes to the back
+/// (for the self-test; normally the system says so).
+pub(crate) fn window_activated(ui: &AppWindow, active: bool) {
+    ui.global::<FocusRequest>().set_window_active(active);
+    let _ = ui.window().try_dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
 }
 
 /// A click anywhere outside the address bar or filter box that is being typed

@@ -149,10 +149,12 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 | v0.4 snapshot | Column headings stood 12 px right of their cells; the preview said "Nothing selected" while a document loaded | Same widths; the name with a loading mark |
 | v0.4 self-test | Typing `name.7z` made `name.7z.7z`; view shortcuts did nothing on Home; General properties had five facts | All corrected |
 | v0.4 self-test (release) | Ctrl+Z pressed in the instant a file disappeared undid the operation *before* the delete | Undo waits for the newest operation to be entered in the history |
+| Code review after a failed self-test | The preview forgot the size of its view if it was reported before the document was read (not seen to happen) | The size is remembered |
+| v0.4 self-test (Linux package) | Switching to another program while typing in the address bar ended the typing | Only losing the keyboard inside Cairn ends it |
 | v0.4 page review | SmartArt text too high, subtitles of old slides with bullets, hyphens for minus signs | Space after the last paragraph ignored; derived text styles; real minus signs |
 
 ## Testing results
-See `docs/TESTING_REPORT.md`. Latest (v0.4.0): engine 170/170 on Windows (+2 opt-in), controller 17/17, installer 3/3, end-to-end self-test 69/69 on Windows and on Linux (Ubuntu 24.04). Every version is also tested on GitHub's Windows, Linux and Apple-silicon machines.
+See `docs/TESTING_REPORT.md`. Latest (v0.4.0): engine 170/170 on Windows (+2 opt-in), controller 17/17, installer 3/3, end-to-end self-test 71/71 on Windows and on Linux (Ubuntu 24.04). Every version is also tested on GitHub's Windows, Linux and Apple-silicon machines.
 
 ## Architectural decisions
 1. **Rust + Slint + windows crate + SQLite**, no async runtime; long-lived worker threads with channels; results return to the UI thread with `invoke_from_event_loop` and a thread-local controller (`with_app`/`post`).

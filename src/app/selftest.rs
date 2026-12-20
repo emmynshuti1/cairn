@@ -335,6 +335,9 @@ fn steps() -> Vec<Step> {
             super::leave_field(ui.window(), ((f.get_field_x() + 20.0) * k, (f.get_field_y() + 8.0) * k));
         }),
         expect("it is still being edited", |a, _| a.ui().global::<FocusRequest>().get_field_active()),
+        act("another program's window comes to the front", |a, _| super::window_activated(&a.ui(), false)),
+        act("and Cairn again", |a, _| super::window_activated(&a.ui(), true)),
+        expect("what was typed is still there", |a, _| a.ui().global::<FocusRequest>().get_field_active()),
         act("click somewhere else", |a, _| {
             let ui = a.ui();
             let (f, k) = (ui.global::<FocusRequest>(), ui.window().scale_factor());
@@ -358,6 +361,14 @@ fn steps() -> Vec<Step> {
             a.update_preview();
         }),
         expect("its page is drawn without Office", |a, _| a.ui().global::<PreviewData>().get_kind() == 10 && a.preview_state().0 >= 1),
+        // The pane is there and has its size before the document is.
+        act("empty the pane", |a, _| a.clear_preview_content()),
+        act("give it time to settle", |_, _| ()),
+        act("a one-page document arrives", |a, t| {
+            let doc = cairn::preview::paged::PagedDoc::open(&t.join("old.doc"), "doc").expect("sample");
+            a.show_pages(std::sync::Arc::new(doc), false);
+        }),
+        expect("its page is drawn as well", |a, _| a.preview_state().0 >= 1),
         act("close the preview again", |a, _| a.ui().global::<LayoutData>().set_preview_visible(false)),
         act("open the Recycle Bin", |a, _| a.navigate_to(0, Location::RecycleBin)),
         expect("the Recycle Bin is listed", |a, _| matches!(a.panes[0].tab().location(), Location::RecycleBin) && !a.panes[0].loading),
@@ -448,6 +459,7 @@ pub fn run(ui: &AppWindow) {
                     *index.borrow_mut() += 1;
                     *started.borrow_mut() = Instant::now();
                 } else if started.borrow().elapsed() > Duration::from_secs(8) {
+                    println!("  state: {}", app.preview_debug());
                     results.borrow_mut().push((name.to_string(), false));
                     *index.borrow_mut() += 1;
                     *started.borrow_mut() = Instant::now();

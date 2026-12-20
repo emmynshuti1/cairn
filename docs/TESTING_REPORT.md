@@ -9,8 +9,8 @@ _Machine: Windows 11 Enterprise (build 26300), 8 logical CPUs, 16 GB RAM, NVMe S
 | Engine unit tests (Windows) | `cargo test -j 2 --lib` | **170 passed**, 0 failed, 2 ignored (clipboard with files; copies through Office) |
 | UI-controller unit tests | `cargo test -j 2 --bin cairn` | **17 passed**, 0 failed |
 | Installer unit tests | `cargo test -p cairn-setup` | **3 passed** |
-| End-to-end self-test (Windows, debug and release) | `cairn --self-test` | **69 / 69** |
-| End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from the Linux package | **69 / 69**; `install.sh` and `--remove` tried in a temporary home folder |
+| End-to-end self-test (Windows, debug and release) | `cairn --self-test` | **71 / 71** |
+| End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from the Linux package | **71 / 71**; `install.sh` and `--remove` tried in a temporary home folder |
 | Windows, Linux and macOS (Apple silicon) | `.github/workflows/build.yml` on GitHub's machines | see the [workflow runs](https://github.com/emmynshuti1/cairn/actions) for this version |
 | Installer | uninstall of v0.3.1 and install of v0.4.0 | on the owner's PC |
 

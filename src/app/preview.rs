@@ -110,6 +110,8 @@ pub struct PreviewCtl {
     pub path: Option<PathBuf>,
     generation: u64,
     content: Content,
+    /// Last known size of the view that shows pages.
+    pages_area: (f32, f32),
     find: Find,
     find_cancel: Arc<AtomicBool>,
     /// The real file being shown (an extracted copy for archive members).
@@ -170,6 +172,7 @@ impl PreviewCtl {
             path: None,
             generation: 0,
             content: Content::None,
+            pages_area: (0.0, 0.0),
             find: Find::default(),
             find_cancel: Arc::new(AtomicBool::new(false)),
             file: None,
@@ -600,7 +603,7 @@ impl App {
     }
 
     /// Forgets the open document and any search in it.
-    fn clear_preview_content(&mut self) {
+    pub fn clear_preview_content(&mut self) {
         self.preview.content = Content::None;
         self.preview.generation += 1;
         self.preview.file = None;
@@ -741,13 +744,15 @@ impl App {
 
     // ---- pages ------------------------------------------------------------------
 
-    fn show_pages(&mut self, doc: Arc<PagedDoc>, keep_place: bool) {
+    pub fn show_pages(&mut self, doc: Arc<PagedDoc>, keep_place: bool) {
         let ui = self.ui();
         let pd = ui.global::<PreviewData>();
         self.preview.generation += 1;
         let view = match &self.preview.content {
             Content::Pages(p) => (p.view.0, p.view.1, if keep_place { p.view.2 } else { 0.0 }),
-            _ => (0.0, 0.0, 0.0),
+            // The view only speaks up when its size changes, which may have
+            // been before this document was read.
+            _ => (self.preview.pages_area.0, self.preview.pages_area.1, 0.0),
         };
         pd.set_page_count(doc.len() as i32);
         pd.set_page(1);
@@ -765,6 +770,7 @@ impl App {
 
     /// The visible part changed (size or scrolling).
     pub fn pages_view(&mut self, w: f32, h: f32, y: f32) {
+        self.preview.pages_area = (w, h);
         if let Content::Pages(p) = &mut self.preview.content {
             if p.view != (w, h, y) {
                 let resized = (p.view.0, p.view.1) != (w, h);
@@ -1208,6 +1214,14 @@ impl App {
     }
 
     /// For the self-test: pages drawn so far and the number of matches.
+    /// For the self-test's report of a failure.
+    pub fn preview_debug(&self) -> String {
+        let ui = self.ui();
+        let pd = ui.global::<PreviewData>();
+        let c = match &self.preview.content { Content::Pages(p) => format!("pages view={:?} images={} pending={:?}", p.view, p.images.len(), p.pending), Content::None => "none".into(), _ => "other".into() };
+        format!("kind={} loading={} id={} path={:?} sel={} pane_loading={} msg={:?} content={c}", pd.get_kind(), pd.get_loading(), self.preview.id, self.preview.path, self.pane().model.selection_count(), self.pane().loading, pd.get_message())
+    }
+
     pub fn preview_state(&self) -> (usize, usize, bool) {
         let drawn = if let Content::Pages(p) = &self.preview.content { p.images.len() } else { 0 };
         (drawn, self.preview.find.count, self.preview.find.running)

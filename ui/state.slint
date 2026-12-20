@@ -963,6 +963,9 @@ export global FocusRequest {
     // The address bar or filter box being typed in, and where it is: a click
     // anywhere else ends the typing (see leave_field in Rust).
     in-out property <bool> field-active;
+    // False while another program's window is in front: typing goes on when
+    // this one comes back.
+    in property <bool> window-active: true;
     in-out property <length> field-x;
     in-out property <length> field-y;
     in-out property <length> field-w;

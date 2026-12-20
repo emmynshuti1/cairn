@@ -316,7 +316,7 @@ export component AddressBar inherits Rectangle {
         }
         escape => { root.stop-edit(); FocusRequest.list-token += 1; }
         changed has-focus => {
-            if !self.has-focus { root.stop-edit(); }
+            if !self.has-focus && FocusRequest.window-active { root.stop-edit(); }
         }
         key(e) => {
             if e.text == Key.Tab && PaneData.completions.length > 0 && PaneData.completion-pane == root.pane {
@@ -401,7 +401,7 @@ export component FilterBox inherits Rectangle {
                 FocusRequest.field-w = root.width;
                 FocusRequest.field-h = root.height;
                 FocusRequest.field-active = true;
-            } else {
+            } else if FocusRequest.window-active {
                 FocusRequest.field-active = false;
             }
         }
