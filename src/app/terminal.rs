@@ -123,7 +123,7 @@ impl Terminals {
 }
 
 fn menu_item(id: String, title: String) -> MenuEntry {
-    MenuEntry { id: id.into(), title: title.into(), shortcut: SharedString::default(), enabled: true, separator: false, danger: false, dot: 0 }
+    MenuEntry { icon: super::menus::icon(&id), id: id.into(), title: title.into(), shortcut: SharedString::default(), enabled: true, ..Default::default() }
 }
 
 fn menu_sep() -> MenuEntry {
@@ -166,9 +166,14 @@ impl App {
     }
 
     pub fn term_new_default(&mut self) {
+        self.term_open_here(self.term_dir());
+    }
+
+    /// The usual shell in a new tab of the panel, in `dir`.
+    pub fn term_open_here(&mut self, dir: PathBuf) {
         let list = self.term_profiles();
         match profiles::choose_default(&list, &self.settings.terminal_default).cloned() {
-            Some(p) => self.term_open(p, self.term_dir()),
+            Some(p) => self.term_open(p, dir),
             None => self.error("No shell was found on this computer."),
         }
     }
@@ -262,7 +267,7 @@ impl App {
             tabs.push(TermTab { title: title.into(), detail: detail.into(), running: t.session.is_some(), active: i == self.terms.active });
         }
         td.set_running(self.terms.current().is_some_and(|t| t.session.is_some()));
-        td.set_tabs(vec_model(tabs));
+        td.set_tabs(super::renew(td.get_tabs(), tabs, |_| ()));
     }
 
     fn term_sync_cursor(&self) {
@@ -400,6 +405,13 @@ impl App {
             if let Some(id @ ("terminal-new" | "terminal-next" | "terminal-prev" | "terminal" | "fullscreen" | "palette")) = id {
                 self.run_command(id);
                 return true;
+            }
+            // Programs that fill the whole terminal use F6 themselves.
+            if let Some(id @ ("switch-pane" | "switch-pane-back")) = id {
+                if !td.get_full_screen() {
+                    self.run_command(id);
+                    return true;
+                }
             }
         }
         let Some(t) = self.terms.current() else { return true };

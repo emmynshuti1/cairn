@@ -13,7 +13,7 @@ use cairn::util::{format_count, format_size, plural};
 use cairn::platform::shell::{self, DriveKind, KnownFolder};
 
 use super::state::{ListLook, Location, Pane, Tab};
-use super::{post, vec_model, App};
+use super::{post, renew, vec_model, App};
 use crate::*;
 
 impl App {
@@ -36,8 +36,8 @@ impl App {
             })
             .collect();
         let crumbs: Vec<Crumb> = match &loc {
-            Location::Folder(path) => crumbs_with_widths(path),
-            Location::Archive(zip, inner) => crumbs_with_widths(&archive_virtual_path(zip, inner)),
+            Location::Folder(path) => crumbs_with_widths(path, self.grow()),
+            Location::Archive(zip, inner) => crumbs_with_widths(&archive_virtual_path(zip, inner), self.grow()),
             _ => vec![],
         };
         let can_up = match &loc {
@@ -46,13 +46,19 @@ impl App {
             _ => true,
         };
         let count = pane.model.visible_count();
+        let pd = ui.global::<PaneData>();
+        let shown = match p {
+            0 => pd.get_left(),
+            1 => pd.get_right(),
+            _ => pd.get_picker(),
+        };
         let state = PaneState {
-            tabs: vec_model(tabs),
+            tabs: renew(shown.tabs, tabs, |_| ()),
             active_tab: pane.active as i32,
             kind: loc.kind(),
             title: loc.title().into(),
             path: loc.path().map(|p| p.to_string_lossy().to_string()).unwrap_or_default().into(),
-            crumbs: vec_model(crumbs),
+            crumbs: renew(shown.crumbs, crumbs, |c| c.path.clone()),
             can_back: tab.can_back(),
             can_forward: tab.can_forward(),
             can_up,
@@ -62,7 +68,10 @@ impl App {
             files: slint::ModelRc::from(pane.model.clone() as std::rc::Rc<dyn slint::Model<Data = FileRow>>),
             grid_lines: slint::ModelRc::from(pane.grid.clone() as std::rc::Rc<dyn slint::Model<Data = GridLine>>),
             columns: slint::ModelRc::from(pane.column_specs.clone() as std::rc::Rc<dyn slint::Model<Data = ColumnSpec>>),
-            view: tab.look.view,
+            // Only folders have columns around them.
+            view: if tab.look.view == super::columns::VIEW && !self.in_columns(p) { 1 } else { tab.look.view },
+            parents: renew(shown.parents, pane.parents.clone(), |_| ()),
+            peek: pane.peek.clone(),
             grouped: tab.look.group.is_some(),
             focus_headers: pane.model.focused_row().map(|r| pane.model.headers_until(r) as i32).unwrap_or(0),
             focus_line: pane.model.focused_row().map(|r| pane.model.grid_position(r).0 as i32).unwrap_or(0),
@@ -81,7 +90,6 @@ impl App {
             rename_sel: pane.rename_sel,
             scroll_token: pane.scroll_token,
         };
-        let pd = ui.global::<PaneData>();
         match p {
             0 => pd.set_left(state),
             1 => pd.set_right(state),
@@ -142,9 +150,11 @@ impl App {
     }
 
     pub fn update_status(&mut self, p: usize) {
+        self.load_peek(p);
         // Cheap partial update (selection changes) without rebuilding tabs.
         self.sync_pane(p);
         if p == self.active {
+            self.speak_selection();
             self.schedule_preview();
         }
     }
@@ -190,6 +200,11 @@ impl App {
         self.activate_pane(p);
         self.panes[p].tab_mut().push(loc);
         self.load_location(p);
+        // In the window to open or save, what was pressed (a part of the
+        // path) may be gone now, and the keyboard with it.
+        if p == 2 {
+            self.request_list_focus();
+        }
     }
 
     /// Folder paths are cleaned and must exist; shortcuts (.lnk) are not
@@ -413,13 +428,47 @@ impl App {
         }
         self.loader.request(id, path.clone());
         // Watch the folder for changes made by other programs.
-        if self.panes[p].watched.as_ref() != Some(&path) {
+        if self.panes[p].watched.as_ref() != Some(&path) || self.panes[p].watcher.as_ref().is_some_and(|w| w.has_ended()) {
             let watch_path = path.clone();
             self.panes[p].watcher = cairn::fs::watcher::Watcher::new(&path, move || {
                 let wp = watch_path.clone();
                 post(move |app| app.on_folder_changed(p, &wp));
             });
             self.panes[p].watched = Some(path);
+        }
+    }
+
+    /// Tabs whose folder was moved or renamed show it in its new place.
+    pub fn follow_folders(&mut self, moved: &[(PathBuf, PathBuf)]) {
+        for p in 0..2 {
+            for tab in &mut self.panes[p].tabs {
+                let Some(here) = tab.folder().map(Path::to_path_buf) else { continue };
+                if here.is_dir() {
+                    continue;
+                }
+                let new = moved.iter().find_map(|(from, to)| here.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }));
+                if let Some(new) = new.filter(|n| n.is_dir()) {
+                    tab.replace(Location::Folder(new));
+                }
+            }
+        }
+    }
+
+    /// After an operation: watches folders again that had to be let go, and
+    /// goes up from folders that are gone.
+    pub fn watch_again(&mut self) {
+        for p in 0..3 {
+            if (p == 1 && !self.split) || !self.panes[p].watcher.as_ref().is_some_and(|w| w.has_ended()) {
+                continue;
+            }
+            let Some(here) = self.panes[p].tab().folder().map(Path::to_path_buf) else { continue };
+            if here.is_dir() {
+                if self.panes[p].watched.as_ref() == Some(&here) { self.list_current(p, true) } else { self.load_location(p) }
+            } else if let Some(up) = here.ancestors().skip(1).find(|a| a.is_dir()) {
+                let up = up.to_path_buf();
+                self.panes[p].tab_mut().push(Location::Folder(up));
+                self.load_location(p);
+            }
         }
     }
 
@@ -488,6 +537,9 @@ impl App {
                 }
                 self.sync_pane(p);
                 if done {
+                    self.load_parents(p);
+                    self.panes[p].peek_path = PathBuf::new(); // read it again
+                    self.load_peek(p);
                     self.rename_new_item(p);
                     self.start_details(p);
                     self.start_git(p);
@@ -733,7 +785,7 @@ impl App {
             2 => marks.sort_by_key(|m| used(&m.0)),
             _ => {}
         }
-        h.set_quick_all(vec_model(marks.iter().map(|(path, label)| PlaceItem { label: label.into(), path: path.to_string_lossy().to_string().into(), kind: Self::place_kind(path), detail: SharedString::default(), usage: -1.0, warn: false }).collect()));
+        h.set_quick_all(renew(h.get_quick_all(), marks.iter().map(|(path, label)| PlaceItem { label: label.into(), path: path.to_string_lossy().to_string().into(), kind: Self::place_kind(path), detail: SharedString::default(), usage: -1.0, warn: false }).collect(), |p| p.path.clone()));
         let quick: Vec<PlaceItem> = marks
             .into_iter()
             .filter(|m| hit(&m.1))
@@ -746,7 +798,7 @@ impl App {
                 warn: false,
             })
             .collect();
-        h.set_quick(vec_model(quick));
+        h.set_quick(renew(h.get_quick(), quick, |p| p.path.clone()));
         let now = SystemTime::now();
         let mut recent = self
             .db
@@ -763,9 +815,27 @@ impl App {
             4 => recent.sort_by_key(|r| std::cmp::Reverse(if shell::is_quick_path(&r.path) { std::fs::metadata(&r.path).map(|m| if m.is_dir() { 0 } else { m.len() }).unwrap_or(0) } else { 0 })),
             _ => {}
         }
+        // The last files, with their pictures.
+        let last: Vec<RecentItem> = recent.iter().filter(|r| !r.is_dir).take(6).map(|r| {
+            let category = cairn::fs::entry::classify(&display_name(&r.path));
+            let thumb = self.thumbs.get_or_request(&r.path, super::model::ThumbKind::Thumbnail);
+            RecentItem {
+                has_thumb: thumb.size().width > 0,
+                thumb,
+                name: display_name(&r.path).into(),
+                folder: r.path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default().into(),
+                when: cairn::util::format_relative(r.last_used, now).into(),
+                category: category.as_i32(),
+                is_dir: false,
+                path: r.path.to_string_lossy().to_string().into(),
+            }
+        }).collect();
+        h.set_continue_with(renew(h.get_continue_with(), last, |p| p.path.clone()));
         let recent: Vec<RecentItem> = recent
             .into_iter()
             .map(|r| RecentItem {
+                thumb: Default::default(),
+                has_thumb: false,
                 name: display_name(&r.path).into(),
                 folder: r.path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default().into(),
                 when: cairn::util::format_relative(r.last_used, now).into(),
@@ -774,7 +844,7 @@ impl App {
                 path: r.path.to_string_lossy().to_string().into(),
             })
             .collect();
-        h.set_recent(vec_model(recent));
+        h.set_recent(renew(h.get_recent(), recent, |p| p.path.clone()));
         let ws: Vec<WorkspaceInfo> = self
             .db
             .workspaces()
@@ -785,14 +855,47 @@ impl App {
                 WorkspaceInfo { name: w.name.into(), detail: format!("{} · saved {}", plural(tabs as u64, "tab", "tabs"), cairn::util::format_relative(w.updated, now)).into() }
             })
             .collect();
-        h.set_workspaces(vec_model(ws));
+        h.set_workspaces(renew(h.get_workspaces(), ws, |w| w.name.clone()));
         self.show_drives();
         let saved: Vec<WorkspaceInfo> = self.db.saved_searches().into_iter().map(|(name, data)| WorkspaceInfo { detail: super::tools::describe_search(&data).into(), name: name.into() }).collect();
-        h.set_searches(vec_model(saved));
+        h.set_searches(renew(h.get_searches(), saved, |w| w.name.clone()));
         let hour = cairn::util::to_local(now).map(|l| l.hour).unwrap_or(12);
+        h.set_hour(match hour {
+            5..=8 => 1,
+            9..=16 => 2,
+            17..=19 => 3,
+            _ => 0,
+        });
+        h.set_today(self.today_line(now).into());
         let hello = if hour < 12 { "Good morning" } else if hour < 18 { "Good afternoon" } else { "Good evening" };
         let name = ui.global::<Prefs>().get_user_name();
         h.set_greeting(if name.trim().is_empty() { hello.into() } else { format!("{hello}, {}", name.trim()).into() });
+    }
+
+    /// The day, and what was done with Cairn on it.
+    fn today_line(&self, now: SystemTime) -> String {
+        let day = cairn::util::to_local(now).map(|l| cairn::util::long_date(&l)).unwrap_or_default();
+        let count = self.db.recent(200, None).iter().filter(|r| cairn::util::same_day(r.last_used, now)).count();
+        match count {
+            0 => format!("{day}  ·  Pick up where you left off"),
+            1 => format!("{day}  ·  1 file or folder opened today"),
+            n => format!("{day}  ·  {n} files and folders opened today"),
+        }
+    }
+
+    /// A picture for "Continue" has been made.
+    pub fn continue_picture(&mut self, path: &Path) {
+        use slint::Model;
+        let ui = self.ui();
+        let list = ui.global::<HomeData>().get_continue_with();
+        for i in 0..list.row_count() {
+            let Some(mut r) = list.row_data(i).filter(|r| !r.has_thumb && Path::new(r.path.as_str()) == path) else { continue };
+            r.thumb = self.thumbs.get_or_request(path, super::model::ThumbKind::Thumbnail);
+            r.has_thumb = r.thumb.size().width > 0;
+            if r.has_thumb {
+                list.set_row_data(i, r);
+            }
+        }
     }
 
     pub fn set_drives(&mut self, drives: Vec<shell::DriveInfo>) {
@@ -835,8 +938,8 @@ impl App {
             })
             .collect();
         let h = ui.global::<HomeData>();
-        h.set_drives_found(vec_model(items.iter().filter(|d| needle.is_empty() || d.label.to_lowercase().contains(&needle)).cloned().collect()));
-        h.set_drives(vec_model(items));
+        h.set_drives_found(renew(h.get_drives_found(), items.iter().filter(|d| needle.is_empty() || d.label.to_lowercase().contains(&needle)).cloned().collect(), |p| p.path.clone()));
+        h.set_drives(renew(h.get_drives(), items, |p| p.path.clone()));
     }
 
     pub fn open_recent(&mut self, path: &Path) {
@@ -973,9 +1076,12 @@ impl App {
         let l = ui.global::<LayoutData>();
         self.db.set("layout.sidebar", &l.get_sidebar_width().to_string());
         self.db.set("layout.preview", &l.get_preview_width().to_string());
+        self.db.set("layout.column-width", &l.get_column_width().to_string());
         self.db.set("layout.split", &l.get_split_ratio().to_string());
         self.db.set_bool("layout.sidebar-visible", l.get_sidebar_visible());
         self.db.set_bool("layout.preview-visible", l.get_preview_visible());
+        self.db.set_bool("layout.preview-wide", l.get_preview_wide());
+        self.db.set_bool("layout.sidebar-rail", l.get_sidebar_rail());
         let p = self.active;
         self.save_folder_view(p);
         if l.get_preview_visible() {
@@ -1047,13 +1153,13 @@ pub fn archive_location(path: &Path) -> Option<Location> {
 
 /// Breadcrumbs with an estimated tail width (this crumb + all after it) so the
 /// UI can hide leading crumbs that don't fit.
-fn crumbs_with_widths(path: &Path) -> Vec<Crumb> {
+fn crumbs_with_widths(path: &Path, grow: f32) -> Vec<Crumb> {
     let raw = paths::breadcrumbs(path);
     let mut out: Vec<Crumb> = raw.iter().map(|(label, p)| Crumb { label: label.as_str().into(), path: p.to_string_lossy().to_string().into(), tail_width: 0.0 }).collect();
     let mut acc = 0.0f32;
     for (i, c) in out.iter_mut().enumerate().rev() {
         let chars = c.label.chars().count() as f32;
-        acc += chars * 7.0 + 22.0 + if i > 0 { 12.0 } else { 0.0 };
+        acc += chars * 7.0 * grow + 22.0 + if i > 0 { 12.0 } else { 0.0 };
         c.tail_width = acc;
     }
     out

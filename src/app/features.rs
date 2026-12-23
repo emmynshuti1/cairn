@@ -45,9 +45,18 @@ const SETTINGS: &[(&str, &str, i32)] = &[
     ("Background picture", "wallpaper image", 0),
     ("Rounded corners", "shape square", 0),
     ("Folder colour and icons", "system icons", 0),
+    ("Zoom", "larger smaller magnify ctrl wheel percent", 8),
+    ("High contrast", "accessibility black white vision", 8),
+    ("Bold text and larger buttons", "accessibility big touch", 8),
+    ("Colours that everyone can tell apart", "colour blind red green accessibility", 8),
+    ("Less movement", "animation motion accessibility", 8),
+    ("Open with a single click", "double click accessibility", 8),
+    ("Read aloud", "speech voice narrator accessibility", 8),
+    ("How long messages stay", "toast notification accessibility", 8),
+    ("Opening", "splash start animation", 7),
     ("When Cairn opens", "startup maximised window size", 7),
     ("Start page", "home last session folder startup", 7),
-    ("Open Cairn from anywhere", "shortcut hotkey win+e default file manager", 7),
+    ("Open Cairn from anywhere", "shortcut hotkey win+e default file manager", 2),
     ("Sidebar sections", "quick access drives tools tags left right", 7),
     ("What Home shows", "recent workspaces tips greeting name", 7),
     ("Toolbar buttons", "command bar labels", 7),
@@ -145,6 +154,7 @@ impl App {
         self.new_file_dir = Some(dir);
         self.new_file_changed();
         ui.global::<Overlays>().set_newfile_visible(true);
+        self.window_opened();
     }
 
     /// The full name: an extension typed by hand wins over the list.
@@ -172,9 +182,45 @@ impl App {
         o.set_error(error.into());
     }
 
+    /// The next or previous type the filter leaves over.
+    fn new_file_step(&mut self, down: bool) {
+        let ui = self.ui();
+        let o = ui.global::<NewFileData>();
+        let filter = o.get_filter();
+        // Rows are 30 high, the first of a group has its title above.
+        let (mut shown, mut y, mut group) = (Vec::new(), 0.0, SharedString::default());
+        for (i, t) in super::model_vec(&o.get_types()).into_iter().enumerate() {
+            if !o.invoke_hit(filter.clone(), format!("{} {} {}", t.label, t.ext, t.group).into()) {
+                continue;
+            }
+            if filter.is_empty() && (i == 0 || group != t.group) {
+                y += 26.0;
+            }
+            group = t.group;
+            shown.push((i as i32, y));
+            y += 30.0;
+        }
+        let now = o.get_selected();
+        let at = shown.iter().position(|s| s.0 == now);
+        let to = match (at, down) {
+            (None, _) => 0,
+            (Some(n), true) => (n + 1).min(shown.len().saturating_sub(1)),
+            (Some(n), false) => n.saturating_sub(1),
+        };
+        if let Some(&(i, y)) = shown.get(to) {
+            o.set_selected(i);
+            o.set_shown_at(y * ui.global::<Theme>().get_grow());
+            o.set_shown_round(o.get_shown_round() + 1);
+            self.new_file_changed();
+        }
+    }
+
     fn new_file_action(&mut self, act: &str) {
         if act == "changed" {
             return self.new_file_changed();
+        }
+        if act == "next" || act == "previous" {
+            return self.new_file_step(act == "next");
         }
         let ui = self.ui();
         if act == "ok" {
@@ -212,7 +258,7 @@ impl App {
                 Some(path)
             }
             Err(e) => {
-                self.error(cairn::fs::listing::describe_io_error(&e, &path));
+                self.error_in(dir, cairn::fs::listing::describe_create_error(&e, &path));
                 None
             }
         }
@@ -252,7 +298,7 @@ impl App {
             let link = paths::unique_target(dir, &name, false);
             match fileinfo::create_shortcut(&link, t) {
                 Ok(()) => made.push(link),
-                Err(e) => return self.error(format!("The shortcut couldn't be made: {e}.")),
+                Err(e) => return self.error_in(dir, format!("The shortcut couldn't be made: {e}.")),
             }
         }
         let Some(first) = made.first().cloned() else { return };
@@ -348,7 +394,9 @@ impl App {
             }
             "new-window" => {
                 if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).arg("--new-window").spawn();
+                    if !cairn::dry::held("new window") {
+                        let _ = std::process::Command::new(exe).arg("--new-window").spawn();
+                    }
                 }
             }
             "archive-extract-to" => {
@@ -454,7 +502,8 @@ impl App {
         self.shelf.retain(|p| paths::exists_no_follow(p));
         let Some(dest) = self.pane().current_folder() else { return self.toast("Open the folder where the items should go.", 0, None) };
         if self.shelf.is_empty() {
-            return self.sync_shelf();
+            self.sync_shelf();
+            return self.toast("The shelf is empty. Ctrl+Shift+S puts the selected items on it.", 0, None);
         }
         let policy = self.conflict_policy();
         let items = std::mem::take(&mut self.shelf);
@@ -471,7 +520,9 @@ impl App {
                 ShelfRow { name: display_name(p).into(), path: p.display().to_string().into(), category: if dir { 0 } else { cairn::fs::entry::classify(&display_name(p)).as_i32() } }
             })
             .collect();
-        self.ui().global::<OpsData>().set_shelf(vec_model(rows));
+        let ui = self.ui();
+        let ops = ui.global::<OpsData>();
+        ops.set_shelf(super::renew(ops.get_shelf(), rows, |r| r.path.clone()));
     }
 
     fn shelf_remove(&mut self, i: usize) {
@@ -492,6 +543,7 @@ impl App {
         d.set_ways(vec_model(tidy::By::ALL.iter().map(|b| SharedString::from(b.1)).collect()));
         self.tidy_changed();
         ui.global::<Overlays>().set_tidy_visible(true);
+        self.window_opened();
     }
 
     fn tidy_changed(&mut self) {
@@ -541,7 +593,7 @@ impl App {
                     match std::fs::create_dir(&sub) {
                         Ok(()) => effects.push(Effect::Created(sub.clone())),
                         Err(e) => {
-                            problems.push(cairn::fs::listing::describe_io_error(&e, &sub));
+                            problems.push(cairn::fs::listing::describe_create_error(&e, &sub));
                             continue;
                         }
                     }
@@ -556,6 +608,9 @@ impl App {
             }
             post(move |app| {
                 let n = effects.iter().filter(|e| matches!(e, Effect::Moved { .. })).count() as u64;
+                if effects.is_empty() {
+                    return app.error_in(&t.dir, problems.first().cloned().unwrap_or_else(|| "There was nothing to tidy up.".into()));
+                }
                 let text = format!("Tidied up {} in \"{}\"", plural(n, "file", "files"), display_name(&t.dir));
                 let id = app.record(OpKind::Move, text.clone(), effects);
                 app.refresh_folders(&[t.dir]);
@@ -590,6 +645,7 @@ impl App {
         l.set_preview_visible(false);
         ui.global::<PreviewData>().set_zoom(0.0);
         o.set_quick_visible(true);
+        self.window_opened();
         self.request_list_focus();
         self.update_preview();
     }
@@ -599,6 +655,10 @@ impl App {
         let ui = self.ui();
         let o = ui.global::<Overlays>();
         let d = ui.global::<Dialogs>();
+        // Tab goes through the buttons of the window in front.
+        if chord == "Tab" || chord == "Shift+Tab" {
+            return self.any_modal().then_some(false);
+        }
         if d.get_confirm_visible() || d.get_input_visible() || d.get_menu_visible() || o.get_password_visible() {
             return None;
         }
@@ -680,6 +740,7 @@ impl App {
         o.set_locks_note("Looking…".into());
         o.set_locks(vec_model(vec![]));
         o.set_locks_visible(true);
+        self.window_opened();
         std::thread::spawn(move || {
             let r = fileinfo::users(&items);
             post(move |app| {
@@ -841,6 +902,7 @@ impl App {
         o.set_note_text(self.db.note(&dir).into());
         self.note_for = Some(dir);
         o.set_note_visible(true);
+        self.window_opened();
     }
 
     fn note_result(&mut self, ok: bool, text: &str) {
@@ -857,6 +919,7 @@ impl App {
         let o = ui.global::<Overlays>();
         o.set_tag_names(vec_model(self.tag_names.iter().map(SharedString::from).collect()));
         o.set_tagnames_visible(true);
+        self.window_opened();
     }
 
     fn rename_tag(&mut self, i: i32, name: &str) {
@@ -963,6 +1026,6 @@ mod tests {
 
     #[test]
     fn settings_sections_exist() {
-        assert!(SETTINGS.iter().all(|s| (0..=7).contains(&s.2)));
+        assert!(SETTINGS.iter().all(|s| (0..=8).contains(&s.2)));
     }
 }

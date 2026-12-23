@@ -206,6 +206,7 @@ pub fn execute(plan: &Plan) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     let mut temps: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new(); // (original, temp, final)
     for (i, it) in changing.iter().enumerate() {
         let temp = it.from.with_file_name(format!("{tag}-{i}"));
+        super::watcher::let_go(&it.from);
         if let Err(e) = std::fs::rename(&it.from, &temp) {
             rollback_temps(&temps);
             return Err(format!("Couldn't rename \"{}\": {}", it.old_name, super::listing::short_error(&e)));

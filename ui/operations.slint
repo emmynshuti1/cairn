@@ -3,8 +3,9 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Glyph, IconButton, TextButton, ProgressBar, Segmented, HLine, EmptyState } from "widgets.slint";
-import { OpsData, Bridge, JobRow, HistoryRow } from "state.slint";
+import { Glyph, IconButton, TextButton, ProgressBar, Segmented, HLine, EmptyState, TabStop } from "widgets.slint";
+import { Follow, Scroller } from "motion.slint";
+import { FocusRequest, OpsData, Bridge, JobRow, HistoryRow } from "state.slint";
 
 component JobView inherits Rectangle {
     in property <JobRow> job;
@@ -65,9 +66,13 @@ component JobView inherits Rectangle {
         HorizontalLayout {
             Text { text: root.job.stats; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; horizontal-stretch: 1; }
             if root.job.failures.length > 0: Text {
-                text: root.expanded ? "Hide problems" : "Show " + root.job.failures.length + " problem(s)";
+                text: root.expanded ? "Hide problems" : "Show " + root.job.failures.length + (root.job.failures.length == 1 ? " problem" : " problems");
                 color: Theme.warning;
                 font-size: Theme.font-small;
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-action-default => { root.expanded = !root.expanded; }
+                TabStop { name: "Problems"; radius: 3px; pressed => { root.expanded = !root.expanded; } }
                 TouchArea { mouse-cursor: pointer; clicked => { root.expanded = !root.expanded; } }
             }
         }
@@ -85,11 +90,12 @@ component JobView inherits Rectangle {
 
 component HistoryView inherits Rectangle {
     in property <HistoryRow> item;
-    height: 46px;
+    height: 46px * Theme.grow;
     border-radius: 6px * Theme.corner-scale;
     background: touch.has-hover ? Theme.hover : transparent;
     touch := TouchArea { }
     HorizontalLayout {
+        y: FocusRequest.nudge;
         padding-left: 10px;
         padding-right: 8px;
         spacing: 10px;
@@ -124,7 +130,7 @@ export component OperationsDrawer inherits Rectangle {
     clip: true;
     VerticalLayout {
         Rectangle {
-            height: 44px;
+            height: 44px * Theme.grow;
             HorizontalLayout {
                 padding-left: 14px;
                 padding-right: 6px;
@@ -132,6 +138,7 @@ export component OperationsDrawer inherits Rectangle {
                 Glyph { source: Icons.operations; y: (parent.height - self.height) / 2; tint: Theme.accent; }
                 Text { text: "Operations"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
                 Segmented {
+                    name: "Show";
                     options: ["Queue", "History"];
                     selected: OpsData.drawer-tab;
                     y: (parent.height - self.height) / 2;
@@ -158,24 +165,37 @@ export component OperationsDrawer inherits Rectangle {
             title: "No operations";
             message: "Copies, moves and deletions appear here with progress, pause and cancel.";
         }
-        if OpsData.drawer-tab == 0 && OpsData.jobs.length > 0: ListView {
-            vertical-stretch: 1;
+        if OpsData.drawer-tab == 0 && OpsData.jobs.length > 0: Rectangle {
+ vertical-stretch: 1;
+ lv := Scroller {
+            content-width: self.visible-width;
+            content-height: jobs-list.preferred-height;
+            jobs-list := VerticalLayout {
+            width: lv.visible-width;
+            alignment: start;
             for j in OpsData.jobs: VerticalLayout {
                 padding-left: 10px;
                 padding-right: 10px;
-                padding-top: 8px;
+                padding-top: 8px + FocusRequest.nudge;
                 JobView { job: j; }
             }
+            }
         }
+ Follow { offset <=> lv.content-y; left: lv.absolute-position.x; top: lv.absolute-position.y; wide: lv.width; tall: lv.height; all: lv.content-height; }
+ }
         if OpsData.drawer-tab == 1 && OpsData.history.length == 0: EmptyState {
             vertical-stretch: 1;
             icon: Icons.history;
             title: "No history yet";
             message: "Every change you make is listed here. Reversible changes can be undone.";
         }
-        if OpsData.drawer-tab == 1 && OpsData.history.length > 0: ListView {
-            vertical-stretch: 1;
+        if OpsData.drawer-tab == 1 && OpsData.history.length > 0: Rectangle {
+ vertical-stretch: 1;
+ past := ListView {
+            
             for h in OpsData.history: HistoryView { item: h; }
         }
+ Follow { offset <=> past.content-y; left: past.absolute-position.x; top: past.absolute-position.y; wide: past.width; tall: past.height; all: past.content-height; }
+ }
     }
 }

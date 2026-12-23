@@ -1,0 +1,64 @@
+// The opening: the stones of the logo fall into place, the name appears, and
+// the window opens up behind them. Any key or click goes straight on.
+
+import { Theme } from "theme.slint";
+import { Motion } from "motion.slint";
+import { StackingCairn } from "scenery.slint";
+
+export global Opening {
+    in-out property <bool> showing;
+    in property <bool> brief;
+}
+
+export component Splash inherits Rectangle {
+    callback done();
+    property <int> stage;                 // 0 stones, 1 leaving
+    background: Theme.window.with-alpha(stage == 0 ? 1 : 0);
+    animate background { duration: 420ms; easing: ease-in-out; }
+    accessible-role: none;
+    function leave() { if root.stage == 0 { root.stage = 1; } }
+    Timer { interval: Opening.brief ? 560ms : 1200ms; running: root.stage == 0; triggered => { root.leave(); } }
+    Timer { interval: 430ms; running: root.stage == 1; triggered => { root.done(); } }
+    TouchArea { clicked => { root.leave(); } }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => { root.leave(); return accept; }
+    }
+    // A soft light behind the stones
+    Rectangle {
+        width: 420px;
+        height: 420px;
+        y: (root.height - self.height) / 2 - 24px;
+        background: @radial-gradient(circle, Theme.accent.with-alpha(0.20) 0%, Theme.accent.with-alpha(0.06) 38%, transparent 70%);
+        opacity: root.stage == 0 ? 1 : 0;
+        animate opacity { duration: 260ms; }
+    }
+    pile := Rectangle {
+        width: 132px;
+        height: 132px;
+        y: (root.height - self.height) / 2 - 40px - (root.stage == 1 ? 26px : 0px);
+        opacity: root.stage == 0 ? 1 : 0;
+        animate y { duration: 420ms; easing: ease-in; }
+        animate opacity { duration: 300ms; }
+        StackingCairn { size: 132px; after: 60ms; }
+    }
+    title := Text {
+        property <float> t: 0;
+        init => { self.t = 1; }
+        animate t { duration: 460ms; delay: 620ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        y: pile.y + 146px + (1 - self.t) * 14px;
+        text: "Cairn";
+        color: Theme.text;
+        opacity: root.stage == 0 ? self.t : 0;
+        font-size: 34px;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+    }
+    Text {
+        y: title.y + 48px;
+        text: "Find your way through your files";
+        color: Theme.text-muted;
+        opacity: title.opacity;
+        font-size: 14px;
+    }
+}

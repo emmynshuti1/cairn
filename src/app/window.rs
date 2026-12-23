@@ -98,7 +98,8 @@ impl App {
         if win.is_maximized() || win.is_minimized() || win.is_fullscreen() {
             return;
         }
-        let k = win.scale_factor();
+        // In the system's units: Cairn's zoom doesn't change where the window is.
+        let k = super::zoom::system_scale(win);
         let (p, s) = (win.position(), win.size());
         if s.width > 200 && s.height > 200 {
             let v = [p.x as f32 / k, p.y as f32 / k, s.width as f32 / k, s.height as f32 / k];

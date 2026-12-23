@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Glyph, TextButton, HLine } from "widgets.slint";
+import { Glyph, TextButton, IconButton, HLine } from "widgets.slint";
 import { PaneState, Bridge, HomeData } from "state.slint";
 import { FileList } from "filelist.slint";
 
@@ -12,6 +12,8 @@ export component RecycleView inherits Rectangle {
     in property <int> pane;
     in property <bool> pane-active;
     background: Theme.surface;
+    // Icons take the place of the longer buttons.
+    property <bool> narrow: self.width < 600px * Theme.grow;
     VerticalLayout {
         Rectangle {
             background: Theme.surface-alt;
@@ -31,7 +33,9 @@ export component RecycleView inherits Rectangle {
                         overflow: elide;
                     }
                 }
-                TextButton {
+                if root.narrow: IconButton { icon: Icons.undo; tooltip: "Restore the selected items"; enabled: root.state.selected-count > 0; clicked => { Bridge.command("recycle-restore"); } }
+                if root.narrow: IconButton { icon: Icons.trash; tooltip: "Delete the selected items permanently…"; enabled: root.state.selected-count > 0; clicked => { Bridge.command("recycle-delete"); } }
+                if !root.narrow: TextButton {
                     text: "Restore";
                     has-icon: true;
                     icon: Icons.undo;
@@ -39,14 +43,14 @@ export component RecycleView inherits Rectangle {
                     enabled: root.state.selected-count > 0;
                     clicked => { Bridge.command("recycle-restore"); }
                 }
-                TextButton {
+                if !root.narrow: TextButton {
                     text: "Delete permanently";
                     danger: true;
                     enabled: root.state.selected-count > 0;
                     clicked => { Bridge.command("recycle-delete"); }
                 }
                 TextButton {
-                    text: "Empty Recycle Bin";
+                    text: root.narrow ? "Empty…" : "Empty Recycle Bin";
                     enabled: HomeData.recycle-count > 0;
                     clicked => { Bridge.command("recycle-empty"); }
                 }
@@ -69,6 +73,8 @@ export component ArchiveView inherits Rectangle {
     in property <int> pane;
     in property <bool> pane-active;
     background: Theme.surface;
+    // Icons take the place of the longer buttons.
+    property <bool> narrow: self.width < 600px * Theme.grow;
     VerticalLayout {
         Rectangle {
             background: Theme.surface-alt;
@@ -86,11 +92,13 @@ export component ArchiveView inherits Rectangle {
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
-                TextButton {
+                if root.narrow: IconButton { icon: Icons.open; tooltip: "Extract to another folder…"; clicked => { Bridge.command("archive-extract-to"); } }
+                if root.narrow: IconButton { icon: Icons.select-all; tooltip: "Extract the selected items"; enabled: root.state.selected-count > 0; clicked => { Bridge.command("archive-extract-selected"); } }
+                if !root.narrow: TextButton {
                     text: "Extract to…";
                     clicked => { Bridge.command("archive-extract-to"); }
                 }
-                TextButton {
+                if !root.narrow: TextButton {
                     text: "Extract selected";
                     enabled: root.state.selected-count > 0;
                     clicked => { Bridge.command("archive-extract-selected"); }

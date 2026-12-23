@@ -149,6 +149,9 @@ fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
 
 /// Starts a helper without waiting for it (and without leaving a zombie).
 fn start(cmd: &mut Command) -> Result<(), String> {
+    if crate::dry::held(format!("start {cmd:?}")) {
+        return Ok(());
+    }
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -255,6 +258,19 @@ pub fn split_command_line(s: &str) -> Vec<String> {
 
 static DARK: AtomicBool = AtomicBool::new(true);
 static ASKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+// Chosen in Cairn's own settings there.
+pub fn animations_on() -> bool {
+    true
+}
+
+pub fn high_contrast() -> bool {
+    false
+}
+
+pub fn text_scale() -> f32 {
+    1.0
+}
 
 /// Asked often from the UI, so the answer is refreshed in the background.
 pub fn system_prefers_dark() -> bool {

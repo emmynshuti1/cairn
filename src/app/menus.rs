@@ -24,6 +24,10 @@ pub struct MenuContext {
     pub y: f32,
     /// A choice opened another menu in place of this one.
     pub reopened: bool,
+    /// Titles of the entries that can be chosen, for the keyboard.
+    pub choices: Vec<Option<String>>,
+    /// Titles of entries that came without an icon, for the check of itself.
+    pub bare: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -34,12 +38,95 @@ pub enum PaletteAction {
     File(PathBuf),
 }
 
+/// The icon of a command (see Icons.for-menu), 0 for none.
+pub fn icon(id: &str) -> i32 {
+    // Entries made for one thing: "new-type:docx", "saved-open:Invoices".
+    match id.split_once(':') {
+        Some(("new-type", ext)) => {
+            use cairn::fs::entry::Category::*;
+            return match cairn::fs::entry::classify(&format!("x.{ext}")) {
+                Image => 57,
+                Code => 52,
+                Spreadsheet => 58,
+                Text | Document => 27,
+                Archive => 12,
+                _ => 22,
+            };
+        }
+        Some(("new-own", _)) => return 22,
+        Some(("saved-open", _)) => return 1,
+        Some(("saved-delete", _)) => return 10,
+        Some(("path-format", _)) => return 5,
+        Some(("term-new", _)) => return 17,
+        Some(("term-install", _)) => return 47,
+        Some(("term-default", _)) => return 34,
+        _ => {}
+    }
+    match id {
+        "open" | "open-workspace" | "archive-extract-all" => 1,
+        "open-with" | "open-other-pane" | "open-new-tab" | "new-window" | "terminal-external" | "reveal" | "shell-menu" => 2,
+        "quick-look" | "tag-show" | "toggle-hidden" => 3,
+        "cut" => 4,
+        "copy" | "copy-to" | "copy-to-other" | "copy-path" | "copy-path-as" | "copy-folder-path" | "copy-original-path" | "copy-folder-path-posix" | "copy-folder-path-wsl" | "copy-paths" => 5,
+        "paste" | "paste-into" => 6,
+        "move-to" | "move-to-other" => 7,
+        "shelf-add" | "shelf-copy" | "shelf-move" | "shelf-clear" | "save-workspace" | "overwrite-workspace" => 8,
+        "rename" | "batch-rename" => 9,
+        "delete" | "delete-permanent" | "recycle-delete" | "delete-workspace" | "recycle-empty" | "remove-recent" | "clear-recent" => 10,
+        "menu:tags" | "tags-rename" => 11,
+        "compress" | "extract-here" | "extract-each" | "extract-to" | "archive-extract-to" | "archive-extract-selected" => 12,
+        "shortcut-here" | "new-shortcut" => 13,
+        "pin" | "unpin" => 14,
+        "calc-size" => 15,
+        "analyze" | "storage" => 16,
+        "terminal" | "terminal-here" | "run-command" => 17,
+        "properties" | "folder-properties" => 18,
+        "search" | "locks" | "open-location" | "filter" | "zoom-reset" => 19,
+        "run-as-admin" => 20,
+        "new-folder" => 21,
+        "menu:new" | "new-file" | "new-in-documents" => 22,
+        "menu:sort" | "menu:then" => 23,
+        "menu:view" => 24,
+        "refresh" => 25,
+        "select-all" | "select-none" | "invert-selection" => 26,
+        "folder-note" | "templates-folder" => 27,
+        "tidy" => 28,
+        "undo" | "recycle-restore" | "columns-reset" => 29,
+        "toggle-operations" => 30,
+        "settings" | "settings-layout" | "term-settings" => 31,
+        "duplicates" | "duplicates-here" => 32,
+        "toggle-split" | "compare" | "switch-pane" | "switch-pane-back" => 33,
+        "save-search" => 34,
+        "palette" => 35,
+        "menu:group" => 36,
+        "home" => 37,
+        "open-file" | "address" | "address-alt" => 38,
+        "toggle-preview" => 40,
+        "back" | "prev-tab" => 41,
+        "forward" | "next-tab" => 42,
+        "up" | "bookmark-up" => 43,
+        "bookmark-down" => 53,
+        "new-tab" | "zoom-in" => 44,
+        "zoom-out" => 54,
+        "read-aloud" => 56,
+        "close-tab" | "tags-clear" => 45,
+        "toggle-sidebar" => 46,
+        "view-columns" | "menu:columns" | "column-fit" | "column-fit-all" => 55,
+        "view-grid" | "icons-bigger" | "icons-smaller" => 24,
+        "view-list" | "view-details" => 36,
+        "terminal-new" | "terminal-next" | "terminal-prev" => 17,
+        "find-in-preview" | "preview-goto" => 40,
+        "toggle-theme" | "fullscreen" => 31,
+        _ => 0,
+    }
+}
+
 pub fn item(id: &str, title: &str, shortcut: &str) -> MenuEntry {
-    MenuEntry { id: id.into(), title: title.into(), shortcut: shortcut.into(), enabled: true, separator: false, danger: false, dot: 0 }
+    MenuEntry { id: id.into(), title: title.into(), shortcut: shortcut.into(), enabled: true, icon: icon(id), ..Default::default() }
 }
 
 pub fn sep() -> MenuEntry {
-    MenuEntry { id: SharedString::default(), title: SharedString::default(), shortcut: SharedString::default(), enabled: false, separator: true, danger: false, dot: 0 }
+    MenuEntry { separator: true, ..Default::default() }
 }
 
 pub fn danger(mut e: MenuEntry) -> MenuEntry {
@@ -48,12 +135,12 @@ pub fn danger(mut e: MenuEntry) -> MenuEntry {
 }
 
 pub fn checked(title: &str, on: bool) -> String {
-    if on { format!("✓  {title}") } else { format!("     {title}") }
+    if on { format!("✓  {title}") } else { format!("\u{2003}{title}") /* an em space: could be ticked */ }
 }
 
 impl App {
     fn sc(&self, id: &str) -> String {
-        self.shortcuts.get(id).cloned().unwrap_or_default()
+        self.shortcuts.get(id).map(|c| super::commands::shown(c)).unwrap_or_default()
     }
 
     pub fn show_menu(&mut self, entries: Vec<MenuEntry>, x: f32, y: f32) {
@@ -69,14 +156,50 @@ impl App {
         while clean.last().is_some_and(|l| l.separator) {
             clean.pop();
         }
+        // Ticks have a place of their own, in front of the titles.
+        self.menu.bare.clear();
+        for e in &mut clean {
+            let t = e.title.to_string();
+            // An unticked entry stays blank in front; everything else has
+            // something there.
+            if e.icon == 0 && e.dot == 0 && e.enabled && !e.separator && !t.starts_with(['✓', '\u{2003}']) {
+                self.menu.bare.push(t.clone());
+            }
+            if let Some(rest) = t.strip_prefix('✓') {
+                e.checked = true;
+                e.title = rest.trim_start().into();
+            } else if t.starts_with('\u{2003}') {
+                e.title = t.trim_start().into();
+                e.icon = 0;
+            }
+        }
+        self.menu.choices = clean.iter().map(|e| (e.enabled && !e.separator).then(|| e.title.to_lowercase())).collect();
+        let marks = clean.iter().any(|e| e.icon > 0 || e.checked || e.dot > 0);
         self.menu.x = x;
         self.menu.y = y;
         let ui = self.ui();
         let d = ui.global::<Dialogs>();
         d.set_menu_entries(vec_model(clean));
+        d.set_menu_current(-1);
+        d.set_menu_columns(marks);
         d.set_menu_x(x);
         d.set_menu_y(y);
         d.set_menu_visible(true);
+        self.window_opened();
+    }
+
+    /// The next entry that can be chosen, for the arrow keys (round and round).
+    pub fn menu_step(&self, from: i32, dir: i32) -> i32 {
+        let n = self.menu.choices.len() as i32;
+        let start = if from < 0 && dir < 0 { n } else { from };
+        (1..=n).map(|k| (start + dir * k).rem_euclid(n)).find(|&i| self.menu.choices[i as usize].is_some()).unwrap_or(-1)
+    }
+
+    /// The next entry that starts with a typed letter.
+    pub fn menu_letter(&self, from: i32, letter: &str) -> i32 {
+        let n = self.menu.choices.len() as i32;
+        let l = letter.to_lowercase();
+        (1..=n).map(|k| (from.max(-1) + k).rem_euclid(n)).find(|&i| self.menu.choices[i as usize].as_ref().is_some_and(|t| t.starts_with(&l))).unwrap_or(from)
     }
 
     pub fn close_menu(&mut self) {
@@ -195,7 +318,7 @@ impl App {
         m.push(item("locks", "What's using this?", ""));
         if cfg!(windows) {
             m.push(item("reveal", "Show in Windows Explorer", ""));
-            m.push(item("shell-menu", "More options (Windows menu)…", "Shift+F10"));
+            m.push(item("shell-menu", "Windows menu…", "Shift+F10"));
         }
         m.push(item("properties", "Properties", &self.sc("properties")));
         self.show_menu(m, x, y);
@@ -236,8 +359,8 @@ impl App {
             item("refresh", "Refresh", &self.sc("refresh")),
             item("select-all", "Select all", &self.sc("select-all")),
             sep(),
-            item("terminal", "Built-in terminal", &self.sc("terminal")),
-            item("terminal-external", "Open terminal window here", ""),
+            item("terminal-here", "Open terminal here", ""),
+            item("terminal-external", "Open terminal in its own window", ""),
             item("run-command", "Run command here…", &self.sc("run-command")),
             item("copy-folder-path", "Copy folder path", ""),
             item(if pinned { "unpin" } else { "pin" }, if pinned { "Unpin folder from Quick access" } else { "Pin folder to Quick access" }, ""),
@@ -266,7 +389,7 @@ impl App {
                 item("terminal-here", "Open terminal here", ""),
                 item("properties", "Properties", ""),
             ],
-            "drive" => vec![item("open", "Open", ""), item("open-new-tab", "Open in new tab", ""), sep(), item("analyze", "Analyse storage", ""), item("duplicates-here", "Find duplicates", ""), item("terminal-here", "Open terminal here", ""), sep(), item("properties", "Properties", "")],
+            "drive" => vec![item("open", "Open", ""), item("open-new-tab", "Open in new tab", ""), sep(), item("analyze", "Analyse storage", ""), item("duplicates-here", "Find duplicates", ""), item("terminal-here", "Open terminal here", ""), sep(), item("properties", if cfg!(windows) { "Drive properties (Windows)…" } else { "Properties" }, "")],
             "recent" => vec![item("open", "Open", ""), item("open-location", "Open containing folder", ""), sep(), item("remove-recent", "Remove from Recent", ""), item("copy-path", "Copy path", "")],
             "workspace" => vec![item("open-workspace", "Open workspace", ""), item("overwrite-workspace", "Replace with current tabs", ""), danger(item("delete-workspace", "Delete workspace", ""))],
             "saved-search" => vec![item(&format!("saved-open:{path}"), "Open", ""), danger(item(&format!("saved-delete:{path}"), "Remove from the sidebar", ""))],
@@ -293,17 +416,23 @@ impl App {
             "sort" => self.sort_menu(),
             "view" => self.view_menu(),
             "terminal" => vec![
-                item("terminal", "Built-in terminal", &self.sc("terminal")),
-                item("terminal-external", "Open terminal window here", ""),
+                item("terminal-here", "Open terminal here", ""),
+                item("terminal-external", "Open terminal in its own window", ""),
                 item("run-command", "Run command here…", &self.sc("run-command")),
                 sep(),
                 item("copy-folder-path", "Copy folder path", ""),
                 item("copy-folder-path-posix", "Copy folder path (Git Bash)", ""),
                 item("copy-folder-path-wsl", "Copy folder path (WSL)", ""),
             ],
-            "more" => vec![
-                item("palette", "Command palette", &self.sc("palette")),
-                sep(),
+            "more" => {
+                let mut v = vec![item("palette", "Command palette", &self.sc("palette")), sep()];
+                if self.ui().global::<LayoutData>().get_bar_tight() {
+                    for (id, title) in [("cut", "Cut"), ("copy", "Copy"), ("paste", "Paste"), ("rename", "Rename"), ("delete", "Delete")] {
+                        v.push(item(id, title, &self.sc(id)));
+                    }
+                    v.push(sep());
+                }
+                v.extend([
                 item("select-all", "Select all", &self.sc("select-all")),
                 item("select-none", "Select none", ""),
                 item("invert-selection", "Invert selection", &self.sc("invert-selection")),
@@ -322,7 +451,9 @@ impl App {
                 item("undo", "Undo last change", &self.sc("undo")),
                 sep(),
                 item("settings", "Settings", &self.sc("settings")),
-            ],
+                ]);
+                v
+            }
             _ => return,
         };
         self.show_menu(m, x, y);
@@ -484,10 +615,7 @@ impl App {
             }
             "terminal-here" => {
                 if let Some(t) = first {
-                    let kind = shell::Terminal::from_index(self.settings.terminal);
-                    if let Err(e) = shell::open_terminal(kind, &t, &self.settings.terminal_custom) {
-                        self.error(e);
-                    }
+                    self.term_open_here(t);
                 }
             }
             "properties" if self.menu.kind == "selection" => self.open_properties(targets),
@@ -605,54 +733,145 @@ impl App {
         d.set_palette_query(SharedString::default());
         d.set_palette_selected(0);
         d.set_palette_visible(true);
+        self.window_opened();
         self.palette_filter("");
     }
 
+    /// Commands, places, recent items and, with an index, every file.
     pub fn palette_filter(&mut self, query: &str) {
+        let query = query.trim();
         let mut scored: Vec<(i32, PaletteItem, PaletteAction)> = Vec::new();
-        for c in COMMANDS {
+        let used: Vec<String> = self.db.get("palette-used").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect();
+        for c in COMMANDS.iter().filter(|c| c.id != "palette" && !c.id.ends_with("-alt")) {
             if let Some(s) = commands::fuzzy_score(query, c.title) {
                 let shortcut = self.shortcuts.get(c.id).cloned().unwrap_or_default();
-                scored.push((s + 5, PaletteItem { title: c.title.into(), detail: SharedString::default(), shortcut: shortcut.into(), id: c.id.into(), icon: 0 }, PaletteAction::Command(c.id)));
+                let recent = used.iter().position(|u| u == c.id);
+                // What was used last comes first.
+                let bonus = recent.map(|i| 40 - 4 * i as i32).unwrap_or(0);
+                let detail = if recent.is_some() && query.is_empty() { "Used recently" } else { "" };
+                scored.push((s + 5 + bonus, PaletteItem { title: c.title.into(), detail: detail.into(), shortcut: shortcut.into(), icon: icon(c.id), category: -1 }, PaletteAction::Command(c.id)));
             }
         }
+        let place = |title: &str, path: &std::path::Path, note: &str, category: i32| PaletteItem { title: title.into(), detail: path.to_string_lossy().to_string().into(), shortcut: note.into(), icon: 0, category };
         if !query.is_empty() {
             for (path, label) in self.db.bookmarks() {
                 if let Some(s) = commands::fuzzy_score(query, &label) {
-                    scored.push((s + 3, PaletteItem { title: label.into(), detail: path.to_string_lossy().to_string().into(), shortcut: "Quick access".into(), id: SharedString::default(), icon: 1 }, PaletteAction::Folder(path)));
+                    scored.push((s + 8, place(&label, &path, "Quick access", 0), PaletteAction::Folder(path)));
                 }
             }
             for r in self.db.recent(60, None) {
                 let name = display_name(&r.path);
                 if let Some(s) = commands::fuzzy_score(query, &name) {
+                    let category = if r.is_dir { 0 } else { cairn::fs::entry::classify(&name) as i32 };
                     let action = if r.is_dir { PaletteAction::Folder(r.path.clone()) } else { PaletteAction::File(r.path.clone()) };
-                    scored.push((s, PaletteItem { title: name.into(), detail: r.path.to_string_lossy().to_string().into(), shortcut: "Recent".into(), id: SharedString::default(), icon: if r.is_dir { 1 } else { 3 } }, action));
+                    scored.push((s + 6, place(&name, &r.path, "Recent", category), action));
                 }
             }
             for w in self.db.workspaces() {
                 if let Some(s) = commands::fuzzy_score(query, &w.name) {
-                    scored.push((s + 2, PaletteItem { title: w.name.clone().into(), detail: "Workspace".into(), shortcut: SharedString::default(), id: SharedString::default(), icon: 2 }, PaletteAction::Workspace(w.name)));
+                    let i = PaletteItem { title: w.name.clone().into(), detail: "Workspace".into(), shortcut: SharedString::default(), icon: icon("save-workspace"), category: -1 };
+                    scored.push((s + 5, i, PaletteAction::Workspace(w.name)));
                 }
             }
         }
         if query.is_empty() {
-            scored.sort_by_key(|(_, i, _)| i.title.to_lowercase());
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())));
         } else {
-            scored.sort_by(|a, b| b.0.cmp(&a.0));
+            // Loose matches only help when nothing has the text in its name.
+            let q = query.to_lowercase();
+            let exact = |t: &str| t.to_lowercase().contains(&q);
+            if scored.iter().any(|x| exact(&x.1.title)) {
+                scored.retain(|x| exact(&x.1.title));
+            }
+            // What starts with the text, or has a word that does, comes first.
+            let starts = |t: &str| t.to_lowercase().split(|ch: char| !ch.is_alphanumeric()).any(|w| w.starts_with(&q));
+            scored.sort_by(|a, b| starts(&b.1.title).cmp(&starts(&a.1.title)).then(b.0.cmp(&a.0)));
+            // Files from the index follow, so this stays short.
+            scored.truncate(if self.index_ready() { 6 } else { 14 });
         }
-        scored.truncate(12);
-        self.palette = scored.iter().map(|(_, _, a)| a.clone()).collect();
-        let ui = self.ui();
-        let d = ui.global::<Dialogs>();
-        d.set_palette_items(vec_model(scored.into_iter().map(|(_, i, _)| i).collect()));
-        d.set_palette_selected(0);
+        self.show_palette(scored.into_iter().map(|(_, i, a)| (i, a)).collect(), true);
+        self.palette_files(query);
     }
 
-    pub fn palette_run(&mut self, index: i32) {
+    fn show_palette(&mut self, items: Vec<(PaletteItem, PaletteAction)>, to_top: bool) {
+        self.palette = items.iter().map(|(_, a)| a.clone()).collect();
+        let ui = self.ui();
+        let d = ui.global::<Dialogs>();
+        d.set_palette_items(vec_model(items.into_iter().map(|(i, _)| i).collect()));
+        if to_top {
+            d.set_palette_selected(0);
+        }
+    }
+
+    /// Files and folders anywhere on the computer, from the index.
+    fn palette_files(&mut self, query: &str) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if let Some(c) = self.palette_search.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        let ready = self.index_ready();
+        self.ui().global::<Dialogs>().set_palette_note(if ready { SharedString::default() } else { "Index a drive in Settings → Search & index to find every file here.".into() });
+        if query.chars().count() < 2 || !ready {
+            return;
+        }
+        let Ok(q) = cairn::search::query::parse(query, std::time::SystemTime::now()) else { return };
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        self.palette_search = Some(cancel.clone());
+        let (db, asked) = (self.data_dir.join("index.db"), query.to_string());
+        std::thread::spawn(move || {
+            // Typing goes on: only the last text is looked for.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(mut found) = cairn::search::index::search(&db, &q, None, 400, &cancel) else { return };
+            let lower = asked.to_lowercase();
+            // Names that start with the text, then short paths.
+            found.sort_by_key(|e| {
+                let n = e.name.to_lowercase();
+                (n != lower && !n.starts_with(&format!("{lower}.")), !n.starts_with(&lower), e.path.components().count(), n.len())
+            });
+            found.truncate(40);
+            super::post(move |app| {
+                use slint::Model;
+                let ui = app.ui();
+                let d = ui.global::<Dialogs>();
+                if cancel.load(Ordering::Relaxed) || !d.get_palette_visible() {
+                    return;
+                }
+                let mut all: Vec<(PaletteItem, PaletteAction)> = d.get_palette_items().iter().zip(app.palette.iter().cloned()).collect();
+                for e in found {
+                    if app.palette.iter().any(|a| matches!(a, PaletteAction::File(p) | PaletteAction::Folder(p) if *p == e.path)) {
+                        continue;
+                    }
+                    let folder = e.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                    let i = PaletteItem { title: e.name.as_str().into(), detail: folder.into(), shortcut: SharedString::default(), icon: 0, category: e.category as i32 };
+                    all.push((i, if e.is_dir { PaletteAction::Folder(e.path) } else { PaletteAction::File(e.path) }));
+                }
+                app.show_palette(all, false);
+            });
+        });
+    }
+
+    /// `show`: goes to the folder of a file instead of opening it (Ctrl+Enter).
+    pub fn palette_run(&mut self, index: i32, show: bool) {
         let action = self.palette.get(index.max(0) as usize).cloned();
         self.palette_close();
         match action {
-            Some(PaletteAction::Command(id)) => self.run_command(id),
+            Some(PaletteAction::Command(id)) => {
+                let mut used: Vec<String> = self.db.get("palette-used").unwrap_or_default().split(',').filter(|s| !s.is_empty() && *s != id).map(String::from).collect();
+                used.insert(0, id.to_string());
+                used.truncate(6);
+                self.db.set("palette-used", &used.join(","));
+                self.run_command(id)
+            }
+            Some(PaletteAction::Folder(p) | PaletteAction::File(p)) if show => {
+                if let Some(d) = p.parent().map(std::path::Path::to_path_buf) {
+                    let a = self.active;
+                    self.panes[a].pending_select = vec![p];
+                    self.navigate_to(a, Location::Folder(d));
+                }
+            }
             Some(PaletteAction::Folder(p)) => self.navigate_to(self.active, Location::Folder(p)),
             Some(PaletteAction::File(p)) => self.open_file(&p),
             Some(PaletteAction::Workspace(w)) => self.open_workspace(&w),

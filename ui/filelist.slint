@@ -1,15 +1,16 @@
 // File browsing views: Details, List and Grid. Used for folder tabs and
 // search results. Rows come from a lazy Rust model (FileListModel).
 
-import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { TipArea } from "tooltip.slint";
+import { Motion, TabStop, Strip, Scroller } from "motion.slint";
+import { SideList } from "columns.slint";
 import { Icons } from "icons.slint";
 import { Glyph, Field, Spinner, EmptyState } from "widgets.slint";
-import { FileRow, PaneState, Bridge, LayoutData, Prefs, FocusRequest, Dialogs, Lasso, ColumnSpec, GridLine } from "state.slint";
+import { FileRow, PaneState, Bridge, LayoutData, Prefs, FocusRequest, Dialogs, Lasso, ColumnSpec, GridLine, ZoomGate, Rows, GridLine } from "state.slint";
 
 // Height of a group's title.
-global Groups { out property <length> head: 30px; }
+global Groups { out property <length> head: 30px * Theme.grow; }
 
 // The coloured dots of an item's tags.
 export component TagDots inherits HorizontalLayout {
@@ -128,15 +129,18 @@ component RowTouch inherits TipArea {
     in property <bool> lasso-ok;
     in property <length> name-limit: 100000px;
     out property <bool> press-in-name: true;
-    // Ctrl+wheel changes the icon size.
+    // Ctrl+wheel arrives here only where it is set to change the icon size.
     scroll-event(e) => {
+        if e.modifiers.control && e.delta-y == 0 { ZoomGate.taken = Prefs.wheel-icons; return accept; }
         if e.modifiers.control && e.delta-y != 0 {
             Bridge.icon-size-step(e.delta-y > 0 ? 1 : -1);
             return accept;
         }
+        if root.pane < 2 && !e.modifiers.control && LayoutData.push-strip(e.modifiers.shift && e.delta-x == 0px ? e.delta-y : e.delta-x) { return accept; }
         return reject;
     }
     property <bool> handled-down;
+    property <bool> plain-press;
     property <bool> lassoing;
     property <bool> additive;
     moved => {
@@ -167,6 +171,7 @@ component RowTouch inherits TipArea {
             if e.button == PointerEventButton.left {
                 Bridge.activate-pane(pane);
                 FocusRequest.list-token += 1;
+                plain-press = !e.modifiers.control && !e.modifiers.shift;
                 if !selected || e.modifiers.control || e.modifiers.shift {
                     Bridge.row-clicked(pane, idx, e.modifiers.control, e.modifiers.shift);
                     handled-down = true;
@@ -188,6 +193,7 @@ component RowTouch inherits TipArea {
     clicked => {
         if !handled-down { Bridge.row-clicked(pane, idx, false, false); }
         handled-down = false;
+        if plain-press { Bridge.row-let-go(pane, idx); }
     }
     double-clicked => { Bridge.row-activated(pane, idx); }
 }
@@ -212,6 +218,14 @@ component DragDropRow inherits Rectangle {
             @children
         }
     }
+}
+
+// Lights up behind a new item and fades away.
+component Glow inherits Rectangle {
+    property <float> t: 1;
+    animate t { duration: 1100ms; easing: ease-in; }
+    init => { self.t = 0; }
+    background: Theme.accent.with-alpha(0.42 * self.t);
 }
 
 component DetailRow inherits Rectangle {
@@ -250,6 +264,7 @@ component DetailRow inherits Rectangle {
             border-width: root.item.focused || dd.drop-hover ? 1px : 0px;
             border-color: dd.drop-hover ? Theme.accent : root.pane-active ? Theme.accent.with-alpha(0.7) : Theme.border-strong;
         }
+        if root.item.fresh && Motion.on: Glow { x: 4px; width: parent.width - 8px; border-radius: 4px * Theme.corner-scale; }
         touch := RowTouch {
             pane: root.pane;
             idx: root.idx;
@@ -301,7 +316,7 @@ component DetailRow inherits Rectangle {
                         overflow: elide;
                     }
                 }
-                if root.renaming: RenameEditor {
+                if root.renaming: RenameEditor { over: root.pane == 2;
                     pane: root.pane;
                     sel: root.rename-sel;
                     text: root.rename-text;
@@ -339,6 +354,20 @@ component HeaderCell inherits Rectangle {
     z: moving ? 10 : 0;
     accessible-role: button;
     accessible-label: "Sort by " + spec.title;
+    accessible-action-default => { Bridge.sort-by(root.pane, root.spec.id, false); }
+    // Enter sorts, Shift+Enter adds, the down arrow opens the choices.
+    callback reached(at: length);
+    property <bool> lit: stop.has-focus;
+    // Sideways first, then the page it is on.
+    changed lit => { if self.lit { root.reached(root.x); stop.tell(); } }
+    stop := TabStop { over: root.pane == 2;
+        name: "Sort by " + root.spec.title;
+        pressed => { Bridge.sort-by(root.pane, root.spec.id, false); }
+        more(e) => {
+            if e.text == Key.DownArrow { Bridge.column-menu(root.pane, root.spec.id, root.absolute-position.x, root.absolute-position.y + root.height); return accept; }
+            return reject;
+        }
+    }
     touch := TipArea {
         tip: "Sort by " + root.spec.title.to-lowercase() + "\nClick again to reverse · Shift+click to add a second column\nDrag to move · right-click to choose columns";
         mouse-cursor: root.moving ? grabbing : pointer;
@@ -400,6 +429,7 @@ component HeaderCell inherits Rectangle {
         mouse-cursor: pointer;
         accessible-role: button;
         accessible-label: "Choices for " + root.spec.title;
+        accessible-action-default => { Bridge.column-menu(root.pane, root.spec.id, root.absolute-position.x, root.absolute-position.y + root.height); }
         clicked => { Bridge.column-menu(root.pane, root.spec.id, root.absolute-position.x, root.absolute-position.y + root.height); }
     }
     Rectangle {
@@ -430,7 +460,9 @@ component HeaderCell inherits Rectangle {
 component DetailsHeader inherits Rectangle {
     in property <PaneState> state;
     in property <int> pane;
-    height: 28px;
+    // The keyboard is on a head: the list goes sideways to show it.
+    callback reached(at: length, w: length);
+    height: 28px * Theme.grow;
     background: Theme.surface;
     TouchArea {
         pointer-event(e) => {
@@ -443,6 +475,7 @@ component DetailsHeader inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         for c[i] in root.state.columns: HeaderCell {
+            reached(at) => { root.reached(at, self.width); }
             spec: c;
             pane: root.pane;
             movable: i > 0;
@@ -457,6 +490,7 @@ component DetailsHeader inherits Rectangle {
 }
 
 component ListRow inherits Rectangle {
+    in property <bool> plain;        // a column of the column view
     in property <FileRow> item;
     in property <int> idx;
     in property <int> pane;
@@ -464,7 +498,7 @@ component ListRow inherits Rectangle {
     in property <bool> renaming;
     in property <string> rename-text;
     in property <int> rename-sel;
-    height: Theme.compact ? 22px : 26px;
+    height: (Theme.compact ? 22px : 26px) * Theme.grow;
     accessible-role: list-item;
     accessible-label: item.name;
     accessible-item-selectable: true;
@@ -483,6 +517,7 @@ component ListRow inherits Rectangle {
             border-width: root.item.focused || dd.drop-hover ? 1px : 0px;
             border-color: Theme.accent.with-alpha(0.7);
         }
+        if root.item.fresh && Motion.on: Glow { x: 4px; width: parent.width - 8px; border-radius: 4px * Theme.corner-scale; }
         touch := RowTouch {
             pane: root.pane;
             idx: root.idx;
@@ -507,7 +542,7 @@ component ListRow inherits Rectangle {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            if root.renaming: RenameEditor {
+            if root.renaming: RenameEditor { over: root.pane == 2;
                 pane: root.pane;
                 sel: root.rename-sel;
                 text: root.rename-text;
@@ -516,7 +551,8 @@ component ListRow inherits Rectangle {
             }
             if root.item.git > 1 && root.item.git != 6: GitBadge { git: root.item.git; }
             if root.item.tags > 0: TagDots { tags: root.item.tags; }
-            Text {
+            if root.plain && root.item.is-dir: Glyph { source: Icons.chevron-right; width: 11px; height: 11px; y: (parent.height - self.height) / 2; tint: root.item.selected ? Theme.accent : Theme.text-faint; }
+            if !root.plain && root.width > 330px * Theme.grow: Text {
                 text: root.item.is-dir ? root.item.modified : root.item.size + "  ·  " + root.item.modified;
                 color: Theme.text-faint;
                 font-size: Theme.font-small;
@@ -555,6 +591,7 @@ component GridTile inherits Rectangle {
             border-width: root.item.focused || dd.drop-hover ? 1px : 0px;
             border-color: Theme.accent.with-alpha(0.7);
         }
+        if root.item.fresh && Motion.on: Glow { x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px; border-radius: 8px * Theme.corner-scale; }
         touch := RowTouch {
             pane: root.pane;
             idx: root.idx;
@@ -602,9 +639,9 @@ component GridTile inherits Rectangle {
                 horizontal-alignment: center;
                 wrap: word-wrap;
                 overflow: elide;
-                max-height: 50px;
+                max-height: 50px * Theme.grow;
             }
-            if root.renaming: RenameEditor {
+            if root.renaming: RenameEditor { over: root.pane == 2;
                 pane: root.pane;
                 sel: root.rename-sel;
                 text: root.rename-text;
@@ -624,12 +661,14 @@ component EmptyAreaTouch inherits Rectangle {
         height: root.height - root.top;
         property <bool> lassoing;
         property <bool> additive;
-        // Ctrl+wheel changes the icon size.
+        // Ctrl+wheel arrives here only where it is set to change the icon size.
         scroll-event(e) => {
+            if e.modifiers.control && e.delta-y == 0 { ZoomGate.taken = Prefs.wheel-icons; return accept; }
             if e.modifiers.control && e.delta-y != 0 {
                 Bridge.icon-size-step(e.delta-y > 0 ? 1 : -1);
                 return accept;
             }
+            if root.pane < 2 && !e.modifiers.control && LayoutData.push-strip(e.modifiers.shift && e.delta-x == 0px ? e.delta-y : e.delta-x) { return accept; }
             return reject;
         }
         moved => {
@@ -692,7 +731,7 @@ component RowsView inherits Rectangle {
     in property <bool> search-mode;
     in property <bool> recycle-mode;
     in property <bool> pane-active;
-    property <length> row-h: state.view == 0 ? Theme.row-height : (Theme.compact ? 22px : 26px);
+    property <length> row-h: state.view == 0 ? Theme.row-height : (Theme.compact ? 22px : 26px) * Theme.grow;
     property <int> token: state.scroll-token;
     // Total width of the visible columns (details view scrolls sideways when wider).
     pure function total-width() -> length {
@@ -705,6 +744,9 @@ component RowsView inherits Rectangle {
         for c in root.state.columns: Rectangle { width: c.width; }
     }
     property <length> columns-w: root.total-width();
+    property <length> seen-w: list.visible-width;
+    changed seen-w => { if self.seen-w > 0px { Bridge.list-width(root.pane, self.seen-w); } }
+    init => { if self.seen-w > 0px { Bridge.list-width(root.pane, self.seen-w); } }
     property <length> rows-h: root.state.files.length * root.row-h + root.state.total-headers * Groups.head;
 
     function scroll-by(delta: length) {
@@ -728,6 +770,13 @@ component RowsView inherits Rectangle {
         triggered => { root.show-focus(); root.again = false; }
     }
     changed token => { root.show-focus(); root.again = true; }
+    property <int> menu-token: FocusRequest.menu-token;
+    changed menu-token => {
+        if root.pane-active && root.state.focus-row >= 0 {
+            root.show-focus();
+            Bridge.row-context(root.pane, root.state.focus-row, list.absolute-position.x + 44px, list.absolute-position.y + list.content-y + (root.state.focus-row + 1) * root.row-h + root.state.focus-headers * Groups.head);
+        }
+    }
 
     // ---- lasso ------------------------------------------------------------
     property <bool> mine: Lasso.active && Lasso.pane == root.pane;
@@ -751,7 +800,7 @@ component RowsView inherits Rectangle {
 
     VerticalLayout {
         if root.state.view == 0: Rectangle {
-            height: 28px;
+            height: Theme.head-height;
             clip: true;
             background: Theme.surface;
             DetailsHeader {
@@ -759,34 +808,57 @@ component RowsView inherits Rectangle {
                 width: max(parent.width, root.columns-w);
                 state: root.state;
                 pane: root.pane;
+                reached(at, w) => {
+                    if at + list.content-x < 0px { list.content-x = -max(0px, at - 12px); }
+                    else if at + w + list.content-x > list.visible-width { list.content-x = min(-at + 12px, max(list.visible-width - at - w - 12px, list.visible-width - list.content-width)); }
+                }
             }
         }
         Rectangle {
-            list := ListView {
+            // As many rows as can be seen, each at its exact place. A row that
+            // leaves at one end comes back at the other.
+            list := Scroller {
                 content-width: max(self.visible-width, root.state.view == 0 ? root.columns-w : 0px);
-                for row[i] in root.state.files: Rectangle {
-                    property <length> head: row.group != "" ? Groups.head : 0px;
+                content-height: root.rows-h;
+                property <int> n: root.state.files.length;
+                property <int> slots: ceil(self.visible-height / root.row-h) + 6;
+                property <int> lead: max(0, (root.state.total-headers == 0 ? floor(-self.content-y / root.row-h) : Rows.row-at(root.pane, -self.content-y, root.row-h, Groups.head)) - 3);
+                // Another folder begins at its top.
+                property <string> place: root.state.path + "|" + root.state.active-tab;
+                changed place => { self.content-y = 0px; self.content-x = 0px; }
+                for k in self.slots: slot := Rectangle {
+                    property <int> want: list.lead + Math.mod(Math.mod(k - list.lead, list.slots) + list.slots, list.slots);
+                    property <int> i;
+                    changed want => { self.i = self.want; }
+                    init => { self.i = self.want; }
+                    property <FileRow> file: root.state.files[self.i];
+                    property <length> head: self.file.group != "" ? Groups.head : 0px;
+                    visible: self.i < list.n;
+                    x: 0px;
+                    y: self.i * root.row-h + (self.file.above - (self.file.group != "" ? 1 : 0)) * Groups.head;
+                    width: list.content-width;
                     height: root.row-h + self.head;
-                    if row.group != "": GroupTitle { y: 0; title: row.group; count: row.group-count; width: min(parent.width, list.visible-width); }
+                    if slot.file.group != "": GroupTitle { y: 0; title: slot.file.group; count: slot.file.group-count; width: min(parent.width, list.visible-width); }
                     if root.state.view == 0: DetailRow {
                         y: parent.head;
                         columns: root.state.columns;
-                        item: row;
-                        idx: i;
+                        item: slot.file;
+                        idx: slot.i;
                         pane: root.pane;
                         search-mode: root.search-mode;
                         pane-active: root.pane-active;
-                        renaming: root.state.renaming-row == i;
+                        renaming: root.state.renaming-row == slot.i;
                         rename-text: root.state.rename-text;
                         rename-sel: root.state.rename-sel;
                     }
                     if root.state.view != 0: ListRow {
+                        plain: root.state.view == 3;
                         y: parent.head;
-                        item: row;
-                        idx: i;
+                        item: slot.file;
+                        idx: slot.i;
                         pane: root.pane;
                         pane-active: root.pane-active;
-                        renaming: root.state.renaming-row == i;
+                        renaming: root.state.renaming-row == slot.i;
                         rename-text: root.state.rename-text;
                         rename-sel: root.state.rename-sel;
                     }
@@ -827,8 +899,8 @@ component GridView inherits Rectangle {
     in property <PaneState> state;
     in property <int> pane;
     in property <bool> pane-active;
-    property <length> tile-w: max(Theme.compact ? 92px : 112px, LayoutData.grid-icon + (Theme.compact ? 30px : 46px));
-    property <length> tile-h: LayoutData.grid-icon + (Theme.compact ? 70px : 80px);
+    property <length> tile-w: max((Theme.compact ? 92px : 112px) * Theme.grow, LayoutData.grid-icon + (Theme.compact ? 30px : 46px));
+    property <length> tile-h: LayoutData.grid-icon + (Theme.compact ? 70px : 80px) * Theme.grow;
     property <int> cols: max(1, floor((self.width - 12px) / tile-w));
     changed cols => { Bridge.grid-cols-changed(root.pane, self.cols); }
     init => { Bridge.grid-cols-changed(root.pane, self.cols); }
@@ -856,6 +928,13 @@ component GridView inherits Rectangle {
         triggered => { root.show-focus(); root.again = false; }
     }
     changed token => { root.show-focus(); root.again = true; }
+    property <int> menu-token: FocusRequest.menu-token;
+    changed menu-token => {
+        if root.pane-active && root.state.focus-row >= 0 {
+            root.show-focus();
+            Bridge.row-context(root.pane, root.state.focus-row, list.absolute-position.x + 60px, list.absolute-position.y + list.content-y + root.state.focus-line * root.tile-h + root.state.focus-line-headers * Groups.head + LayoutData.grid-icon);
+        }
+    }
 
     // ---- lasso ------------------------------------------------------------
     property <bool> mine: Lasso.active && Lasso.pane == root.pane;
@@ -877,23 +956,40 @@ component GridView inherits Rectangle {
         triggered => { root.scroll-by(Lasso.y1 < root.list-top + 18px ? -16px : 16px); }
     }
 
-    list := ListView {
-        for line in root.state.grid-lines: Rectangle {
-            property <length> head: line.group != "" ? Groups.head : 0px;
+    // Lines of icons at their exact places, like the rows of a list.
+    list := Scroller {
+        content-width: self.visible-width;
+        content-height: root.lines-h;
+        property <int> n: root.state.grid-lines.length;
+        property <int> slots: ceil(self.visible-height / root.tile-h) + 3;
+        property <int> lead: max(0, (root.state.total-headers == 0 ? floor(-self.content-y / root.tile-h) : Rows.line-at(root.pane, -self.content-y, root.tile-h, Groups.head)) - 1);
+        property <string> place: root.state.path + "|" + root.state.active-tab;
+        changed place => { self.content-y = 0px; }
+        for k in self.slots: slot := Rectangle {
+            property <int> want: list.lead + Math.mod(Math.mod(k - list.lead, list.slots) + list.slots, list.slots);
+            property <int> i;
+            changed want => { self.i = self.want; }
+            init => { self.i = self.want; }
+            property <GridLine> line: root.state.grid-lines[self.i];
+            property <length> head: self.line.group != "" ? Groups.head : 0px;
+            visible: self.i < list.n;
+            x: 0px;
+            y: self.i * root.tile-h + (self.line.above - (self.line.group != "" ? 1 : 0)) * Groups.head;
+            width: list.content-width;
             height: root.tile-h + self.head;
-            if line.group != "": GroupTitle { y: 0; title: line.group; count: line.group-count; }
+            if slot.line.group != "": GroupTitle { y: 0; title: slot.line.group; count: slot.line.group-count; }
             HorizontalLayout {
                 y: parent.head;
                 height: root.tile-h;
                 padding-left: 6px;
                 alignment: start;
-                for c in line.count: GridTile {
+                for c in slot.line.count: GridTile {
                     width: root.tile-w;
-                    item: root.state.files[line.start + c];
-                    idx: line.start + c;
+                    item: root.state.files[slot.line.start + c];
+                    idx: slot.line.start + c;
                     pane: root.pane;
                     pane-active: root.pane-active;
-                    renaming: root.state.renaming-row == line.start + c;
+                    renaming: root.state.renaming-row == slot.line.start + c;
                     rename-text: root.state.rename-text;
                     rename-sel: root.state.rename-sel;
                 }
@@ -927,6 +1023,91 @@ component GridView inherits Rectangle {
     }
 }
 
+// Columns: every folder opens beside the one it is in. The middle column is
+// the pane's own list with everything it can do; the ones before it show the
+// way here, the last one looks into the selected folder.
+component ColumnsView inherits Rectangle {
+    in property <PaneState> state;
+    in property <int> pane;
+    in property <bool> pane-active;
+    clip: true;
+    property <int> before: state.parents.length;
+    property <length> col-w: clamp(LayoutData.column-width, 130px, max(130px, self.width));
+    property <bool> peeking: state.peek.path != "";
+    property <length> all: (before + 1 + (peeking ? 1 : 0)) * col-w;
+    // The open folder and what is selected in it stay in view.
+    function settle() {
+        let left = root.before * root.col-w;
+        strip.content-x = -clamp(root.all - root.width, 0px, max(0px, min(left, root.all - root.width)));
+    }
+    property <string> place: state.path + ":" + root.before + (root.peeking ? "+" : "");
+    changed place => { settle(); }
+    changed width => { settle(); }
+    changed col-w => { settle(); }
+    init => { settle(); }
+
+    strip := Strip {
+        interactive: false;
+        content-width: max(root.width, root.all);
+        content-height: root.height;
+        for c[i] in root.state.parents: SideList {
+            x: i * root.col-w;
+            y: 0px;
+            width: root.col-w;
+            height: root.height;
+            column: c;
+            pane: root.pane;
+        }
+        middle := Rectangle {
+            x: root.before * root.col-w;
+            y: 0px;
+            width: root.peeking || root.before > 0 ? root.col-w : root.width;
+            height: root.height;
+            background: Theme.surface;
+            RowsView {
+                state: root.state;
+                pane: root.pane;
+                pane-active: root.pane-active;
+            }
+        }
+        if root.peeking: SideList {
+            x: (root.before + 1) * root.col-w;
+            y: 0px;
+            width: max(root.col-w, root.width - self.x - strip.content-x);
+            height: root.height;
+            column: root.state.peek;
+            pane: root.pane;
+        }
+        // Lines between the columns; drag one to change their width.
+        for k in root.before + (root.peeking ? 1 : 0): Rectangle {
+            x: (k + 1) * root.col-w - 3px;
+            y: 0px;
+            width: 7px;
+            height: root.height;
+            Rectangle { width: edge.has-hover || edge.pressed ? 2px : 1px; background: edge.has-hover || edge.pressed ? Theme.accent : Theme.border; }
+            edge := TouchArea {
+                mouse-cursor: col-resize;
+                moved => { if self.pressed { LayoutData.column-width = clamp(root.col-w + (self.mouse-x - self.pressed-x) / (k + 1), 130px, 480px); } }
+                double-clicked => { LayoutData.column-width = 230px; Bridge.layout-changed(); }
+                pointer-event(e) => { if e.kind == PointerEventKind.up { Bridge.layout-changed(); } }
+            }
+        }
+    }
+    if root.all > root.width + 1px: Rectangle {
+        y: root.height - 6px;
+        height: 4px;
+        x: (root.width - self.width) * (-strip.content-x / max(1px, root.all - root.width));
+        width: max(40px, root.width * (root.width / root.all));
+        border-radius: 2px;
+        background: bar.has-hover || bar.pressed ? Theme.accent : Theme.text-faint.with-alpha(0.6);
+        bar := TouchArea {
+            y: -4px;
+            height: 12px;
+            moved => { if self.pressed { strip.content-x = -clamp(-strip.content-x + (self.mouse-x - self.pressed-x) / root.width * root.all, 0px, root.all - root.width); } }
+        }
+    }
+}
+
 export component FileList inherits Rectangle {
     in property <PaneState> state;
     in property <int> pane;
@@ -938,11 +1119,16 @@ export component FileList inherits Rectangle {
     outer-drop := DropArea {
         can-drop(e) => { return Bridge.drop-action(root.pane, -1, e.data); }
         dropped(e) => { return Bridge.dropped(root.pane, -1, e.data); }
-        if root.state.view != 2: RowsView {
+        if root.state.view < 2: RowsView {
             state: root.state;
             pane: root.pane;
             search-mode: root.search-mode;
             recycle-mode: root.recycle-mode;
+            pane-active: root.pane-active;
+        }
+        if root.state.view == 3: ColumnsView {
+            state: root.state;
+            pane: root.pane;
             pane-active: root.pane-active;
         }
         if root.state.view == 2: GridView {

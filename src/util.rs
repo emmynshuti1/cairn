@@ -52,6 +52,24 @@ pub struct LocalTime {
     pub second: u16,
 }
 
+/// "Tuesday, 22 December".
+pub fn long_date(l: &LocalTime) -> String {
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    // Sakamoto's way to the day of the week.
+    let (m, d) = (l.month.clamp(1, 12) as usize, l.day as i32);
+    let y = l.year as i32 - if m < 3 { 1 } else { 0 };
+    let w = (y + y / 4 - y / 100 + y / 400 + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][m - 1] + d).rem_euclid(7);
+    format!("{}, {d} {}", DAYS[w as usize], MONTHS[m - 1])
+}
+
+pub fn same_day(a: SystemTime, b: SystemTime) -> bool {
+    match (to_local(a), to_local(b)) {
+        (Some(a), Some(b)) => (a.year, a.month, a.day) == (b.year, b.month, b.day),
+        _ => false,
+    }
+}
+
 /// Converts a `SystemTime` to local time using the system's time-zone rules.
 #[cfg(windows)]
 pub fn to_local(t: SystemTime) -> Option<LocalTime> {
@@ -228,6 +246,14 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_have_their_names() {
+        let day = |year, month, day| long_date(&LocalTime { year, month, day, hour: 0, minute: 0, second: 0 });
+        assert_eq!(day(2026, 12, 22), "Tuesday, 22 December");
+        assert_eq!(day(2024, 2, 29), "Thursday, 29 February");
+        assert_eq!(day(2000, 1, 1), "Saturday, 1 January");
+    }
 
     #[test]
     fn sizes() {

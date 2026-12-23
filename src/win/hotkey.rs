@@ -123,6 +123,9 @@ pub fn current() -> Option<String> {
 
 /// Sets ("Ctrl+Alt+E") or clears ("") it.
 pub fn set(chord: &str) -> Result<(), String> {
+    if crate::dry::held(format!("hotkey {chord}")) {
+        return Ok(());
+    }
     write_hotkey(&start_menu_link(), chord)
 }
 
@@ -152,6 +155,9 @@ pub fn win_e_taken() -> bool {
 }
 
 pub fn take_win_e(on: bool) -> Result<(), String> {
+    if crate::dry::held(format!("Win+E {on}")) {
+        return Ok(());
+    }
     if on {
         if let Some(other) = reg_string(WIN_E_COMMAND, None).filter(|c| !c.is_empty() && !c.to_ascii_lowercase().contains("cairn.exe")) {
             return Err(format!("another program already uses it ({other})."));

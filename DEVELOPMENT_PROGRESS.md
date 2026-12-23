@@ -1,6 +1,6 @@
 # Cairn — Development Progress
 
-_Last updated: 2026-12-20_
+_Last updated: 2026-12-22_
 
 ## Phase status
 
@@ -14,7 +14,109 @@ _Last updated: 2026-12-20_
 | 6. Storage intelligence and previews | ✅ treemap, largest folders/files, by type, folder sizes, duplicates; previews for images, text/code (highlighted), PDF (Windows engine), .docx text, thumbnails + metadata |
 | 7. Productivity and innovative features | ✅ operation queue (pause/resume/cancel/retry), safe Replace, honest undo, command palette, remappable shortcuts, terminal + command runner, path formats, native Windows menu, external drops |
 | 8. Testing, debugging, optimisation | ✅ unit tests, end-to-end `--self-test`, performance check, visual review; bugs found and fixed are listed below |
-| 9. Windows executable and installer | ✅ (v0.4.0) `dist\cairn.exe` (icon, version info, manifest), `dist\cairn-setup.exe` (18 MB, compressed payload), portable zip + SHA-256 sums via `scripts/package.ps1` |
+| 9. Windows executable and installer | ✅ (v0.5.0) `dist\cairn.exe` (icon, version info, manifest), `dist\cairn-setup.exe` (18 MB, compressed payload), portable zip + SHA-256 sums via `scripts/package.ps1` |
+
+## Version 0.6.0 (2026-12-23)
+
+Reported by the owner: no zoom, too little accessibility, a static feel, drop-downs in *Settings* that kept their value, columns that vanished in the empty Recycle Bin, and an app that just appears.
+
+**Faults and their causes**
+
+| Reported or found | Cause | Now |
+| --- | --- | --- |
+| Drop-downs in *Settings* kept their value | The list closed on the click before the choice was taken. Earlier checks only took pictures of the controls | The choice is taken first; every choice of every drop-down is tried with mouse and keyboard |
+| Columns gone in the empty Recycle Bin | Ctrl+wheel switched to icons, and nothing led back; the bin also took over the view of the folder before it | An empty list stays as it is, below the smallest icons the columns return, and bin, archives and search keep a view of their own |
+| Switches, choice bars, lists and tick boxes could show an old value | A control that sets its own value cuts its tie to the setting | They only report the change; the value stays in one place |
+| Switches reacted only on the knob | The title wasn't part of them | The whole line works |
+| Passwords could be read by screen readers | The field gave its text as its value | It gives none |
+| Tab wandered behind Cairn's own windows | Nothing told the controls below | They rest while a window lies above them |
+| Controls drawn again while a window was open came back in front of it for Tab | They asked for their layer when they were made | Each control says itself whether it belongs to a window |
+| Tab reached controls below the edge of a page without showing them | Pages didn't scroll along | The page follows |
+| Every text field took two presses of Tab, the first of them invisible | The part that listens for Escape was a stop of its own | One press |
+| Changing a shortcut and then leaving the page swallowed every key | The recording never ended | It ends with Tab, a click elsewhere or another page |
+| Tab left an open menu and went on behind it | The menu didn't know the key | It goes through the menu |
+| Choices of a drop-down couldn't be made by a screen reader | They had no action | They are items of a list, with one |
+| A click could get lost while files were copied or a folder changed; on Duplicates each tick threw the keyboard back | Lists on screen (drives, tabs, path, operations, storage, duplicates, tags …) were thrown away and made anew with every refresh | They are brought up to date row by row |
+| After making, pasting or renaming an item, what was selected before stayed selected with it: Delete would have taken both | The refresh added the new item to the old selection | The new item alone is selected |
+| "Names of the tags" lost its title and its button in a low window | It had a fixed height | The names scroll |
+| After days without Cairn the index caught up from the start again and again, and left a log of 385 MB | All changes were saved in one step at the end; closing Cairn before that threw them away | They are saved in portions, with how far it got, and the log is kept small |
+| When the drive's journal no longer reached back far enough, the index was built again without end, with most of a processor core, as long as Cairn was open | The rebuilt index kept the old place in the journal, which was still too old | Folders are compared one by one and only differences written, saved every 400 folders; it goes on from the present place |
+| Zoomed in, the list of pages in Settings lost its last entries, and colours ran out of the page | The list couldn't scroll, the colours stood in one line; the checks only ran in large windows | The list scrolls and shows the open page; colours take as many lines as they need |
+| After scrolling, a larger window or a smaller zoom left the top of the sidebar or of a page out of reach | Nothing brought a page back when everything had room again | One scroll part for the whole app that never stays beyond its end |
+| Search and Storage showed no results in low windows | Their boxes kept their height and the lists got what was left: nothing | These pages keep the height they need and scroll as a whole; the wheel brings the list up first |
+| Messages ran out of narrow windows on both sides, their × with them | One line, whatever its length | They take several lines |
+| With large text, the bars of the preview, Quick Look, Operations and Duplicates cut off their buttons, and pages kept their wide form for too long | Heights and limits in fixed numbers | Both grow with the text |
+| The largest text together with 200 % left 76 pixels for a page | The limit of the zoom didn't know of the text size | It counts both |
+| Tab went to column heads and panes that were out of sight | They only scrolled for the mouse | They come into sight |
+| Lists with rows of different heights (files in groups, "New file", Duplicates, Operations, sheets) jumped back when scrolled up, and a selection frame in groups could catch the wrong files | The library's list only estimates where such rows lie, and its gliding wheel aims at a place that moves meanwhile | The file list, the icons and the sheets have rows of their own at exact places; short lists are drawn as a whole |
+| "File already exists" didn't take the keyboard: Escape did nothing and typed keys went to the files or the terminal behind it | It opens by itself in the middle of a copy, and nothing gave it the keyboard (found by the monkey test) | It takes it: Escape skips the file, Enter keeps both |
+| "Open terminal here" opened Windows Terminal outside of Cairn | Left from before Cairn had a terminal of its own | It opens a tab in Cairn's terminal, in that folder; entries that leave Cairn say so |
+| "Move down" and a dozen other menu entries had no icon | Forgotten one by one; nothing checked them | All have one; the self-test opens 27 menus and a unit test goes through all commands |
+| F6 and Tab went into the terminal and never came out | The shell got every key, F6 too | F6 leaves it (except while a program fills the terminal); Tab goes past the shell |
+| Escape closed a window only from some of its controls | Tick boxes, drop-downs and some fields kept the key | It closes the window from everywhere in it |
+| In the Open and Save windows the path, the filter and the column heads could not be reached with Tab | They are shared with the main window, which rests behind a window | They know which window they are in |
+| A window that opened right after another closed lost the keyboard to the files | The closing window handed it back late | The files only take it when no window is open |
+| Escape and Enter did nothing in a menu or question that followed another at once (a second right-click, the next *File already exists*) | Closed and opened before anything was drawn, a window stays the same one for the library, and nothing told it to take the keyboard | Every window is told when it opens (found by the monkey test and `--walk`) |
+| After a question above another window was answered, the window below no longer heard the keyboard | It had only asked for it when it opened | It takes it again when nothing lies above it |
+| In the Open window, Escape could stop working after a part of the path or an arrow was pressed | The pressed button was gone or switched off, and the keyboard with it | The list takes it, and keys nobody wants still close the window |
+| The terminal could take the keyboard while a window or a menu was open: what was typed went to the shell | It asked for it whenever a shell started | It rests while anything lies above it |
+| The wide preview pushed the folder 54 pixels out of a 1280 pixel window | It insisted on 760 pixels | It takes the room there is, and the panes only scroll where that is little |
+| In the smallest window, going back through Duplicates with Tab led out of sight | The list and the page around it both scrolled, together too far | The list goes first, the page by where things are then |
+| With previews turned off, the preview still offered to open the file, and nothing happened | The button only looked at what the preview showed | It is gone then |
+| Tab brought column heads of the search page into sight sideways, but not upwards | The page was told the place from before | It is told again |
+| "Run" could be pressed without a command, and did nothing | Never switched off | It is grey until there is one |
+| Suggestions in the address bar only took a click or Tab | No arrow keys | Up, Down and Enter choose |
+
+**New**
+
+- Zoom of the whole window, 50 % to 300 %: Ctrl+wheel, Ctrl+=, Ctrl+−, Ctrl+0, menu, settings, status bar.
+- *Settings → Accessibility*: high contrast, bold text, larger buttons, the system's text size, colours that everyone can tell apart, less movement, single click, how long messages stay, reading aloud.
+- Every button can be reached with Tab; F6 goes from part to part.
+- An opening, a picture of the hour on *Home* with the files used last, and movement that shows where things come from. All of it stops with one switch, or with the system's.
+
+**Checks:** `--walk` operates every control on 67 screens with real clicks and keys, and Escape has to lead out of whatever a click opened. `CAIRN_WALK_CUTS` looks for anything out of reach at many window sizes. A monkey clicks and types at random in a closed Linux box.
+
+## Version 0.5.0 (2026-12-20)
+
+Reported by the owner: with a split view, the preview and the sidebar open, the right side was cut off and nothing could be scrolled. Instead of fixing only that, every screen was looked at in many sizes.
+
+**Layout**
+
+| Found | Now |
+| --- | --- |
+| Panes pushed each other out of the window, sideways and downwards | Every pane gets a computed size; what doesn't fit scrolls as one strip, and the pane in use comes into view |
+| The sidebar took a third of small windows | Becomes a column of icons when room is short, or by choice |
+| Many tabs were cut off | They shrink, then scroll (wheel or arrows); the open one stays in view |
+| *Settings*, *Search*, *Storage*, *Duplicates*, archives and the Recycle Bin unusable in a narrow pane | Each has a narrow form |
+| Rename and Compare windows overflowed in small windows | They scroll or shorten their labels |
+| Large text was cut off in bars and columns | Bars, rows, columns and crumbs grow with the text |
+
+**Finish**
+
+- Own check boxes, drop-downs, number boxes, sliders and text fields in the colours of the theme.
+- Menus have icons, ticks and full keyboard control. Before, they could only be used with the mouse.
+- The sidebar marks where you are.
+- The name column fills the list until you size it yourself.
+- The save window no longer says *Only hidden items* when a folder just has no files of that type.
+
+**New**
+
+- Column view.
+- Thumbnails of documents, sheets, slides, code, text, CSV and SVG, drawn by Cairn.
+- Ctrl+Shift+P finds files and folders on indexed drives, and puts the commands you use first.
+
+**Tests:** 58 more self-test checks, 40 of them for every combination of five window sizes and the open panels, and others with real wheel events. Those showed that a list would have kept the wheel to itself, so that the panes never moved.
+
+## Version 0.4.1 (2026-12-20)
+
+Reported by the owner: deleting and creating didn't work in Documents.
+
+- **Cause:** *Controlled folder access* of Windows Security was on and Cairn wasn't allowed. Windows answers "file not found" to creating and "access denied" to renaming and deleting, and Cairn passed that on (*"New text document.txt" no longer exists*). All earlier tests ran in Temp and on the Desktop, which aren't protected.
+- **Now:** Cairn recognises the block, explains it and opens the page where it can be allowed. It doesn't change the setting and doesn't work around it.
+- An operation that did nothing no longer says *Moved … (1 problem(s))* but *Couldn't move …*, with the reason. *Retry failed* replaces the old entry instead of adding one each time.
+- **Second bug, found by the new tests:** a folder couldn't be deleted, renamed or moved while a folder inside it was open in Cairn's other pane, because Cairn itself held it. The other pane now follows a renamed folder and goes up from a deleted one.
+- Cairn no longer holds the folder it was started from.
+- The self-test has 24 more checks: a project folder with write-protected Git files, permanent deletion, copies into the same folder, names with accents, every type of the *New* menu, and failures. With `CAIRN_BLOCKED_DIR` it runs in a folder that Windows really protects.
 
 ## Version 0.4.0 (2026-12-20)
 
@@ -154,7 +256,7 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 | v0.4 page review | SmartArt text too high, subtitles of old slides with bullets, hyphens for minus signs | Space after the last paragraph ignored; derived text styles; real minus signs |
 
 ## Testing results
-See `docs/TESTING_REPORT.md`. Latest (v0.4.0): engine 170/170 on Windows (+2 opt-in), controller 17/17, installer 3/3, end-to-end self-test 71/71 on Windows and on Linux (Ubuntu 24.04). Every version is also tested on GitHub's Windows, Linux and Apple-silicon machines.
+See `docs/TESTING_REPORT.md`. Latest (v0.5.0): engine 176/176 on Windows (+2 opt-in), controller 18/18, installer 3/3, end-to-end self-test 153/153 on Windows and on Linux (Ubuntu 24.04). Every version is also tested on GitHub's Windows, Linux and Apple-silicon machines.
 
 ## Architectural decisions
 1. **Rust + Slint + windows crate + SQLite**, no async runtime; long-lived worker threads with channels; results return to the UI thread with `invoke_from_event_loop` and a thread-local controller (`with_app`/`post`).

@@ -74,6 +74,9 @@ impl Drop for Pidls {
 /// runs the chosen command. `extended` adds the Shift+right-click verbs.
 /// Returns Ok(true) if a command was invoked.
 pub fn show(owner: isize, paths: &[PathBuf], extended: bool) -> Result<bool, String> {
+    if crate::dry::held("Windows menu") {
+        return Ok(false);
+    }
     if paths.is_empty() {
         return Ok(false);
     }

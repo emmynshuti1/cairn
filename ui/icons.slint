@@ -39,6 +39,7 @@ export global Icons {
     out property <image> home: @image-url("icons/home.svg");
     out property <image> info: @image-url("icons/info.svg");
     out property <image> keyboard: @image-url("icons/keyboard.svg");
+    out property <image> access: @image-url("icons/access.svg");
     out property <image> link: @image-url("icons/link.svg");
     out property <image> list: @image-url("icons/list.svg");
     out property <image> minus: @image-url("icons/minus.svg");
@@ -84,6 +85,75 @@ export global Icons {
     out property <image> warning: @image-url("icons/warning.svg");
     out property <image> workspace: @image-url("icons/workspace.svg");
     out property <image> cairn: @image-url("icons/cairn.svg");
+
+    out property <image> columns: @image-url("icons/columns.svg");
+    out property <image> speaker: @image-url("icons/speaker.svg");
+    out property <image> tag: @image-url("icons/tag.svg");
+    out property <image> tidy: @image-url("icons/tidy.svg");
+    out property <image> move: @image-url("icons/move.svg");
+
+    // Icons of menus and commands; the numbers come from menus::icon in Rust.
+    public pure function for-menu(i: int) -> image {
+        if i == 1 { return open; }
+        if i == 2 { return external; }
+        if i == 3 { return eye; }
+        if i == 4 { return cut; }
+        if i == 5 { return copy; }
+        if i == 6 { return paste; }
+        if i == 7 { return move; }
+        if i == 8 { return workspace; }
+        if i == 9 { return rename; }
+        if i == 10 { return trash; }
+        if i == 11 { return tag; }
+        if i == 12 { return archive; }
+        if i == 13 { return link; }
+        if i == 14 { return pin; }
+        if i == 15 { return calculator; }
+        if i == 16 { return storage; }
+        if i == 17 { return terminal; }
+        if i == 18 { return info; }
+        if i == 19 { return search; }
+        if i == 20 { return shield; }
+        if i == 21 { return folder-plus; }
+        if i == 22 { return file-plus; }
+        if i == 23 { return sort; }
+        if i == 24 { return grid; }
+        if i == 25 { return refresh; }
+        if i == 26 { return select-all; }
+        if i == 27 { return documents; }
+        if i == 28 { return tidy; }
+        if i == 29 { return undo; }
+        if i == 30 { return history; }
+        if i == 31 { return settings; }
+        if i == 32 { return duplicates; }
+        if i == 33 { return split; }
+        if i == 34 { return star; }
+        if i == 35 { return command; }
+        if i == 36 { return list; }
+        if i == 37 { return home; }
+        if i == 38 { return folder; }
+        if i == 39 { return more; }
+        if i == 40 { return preview; }
+        if i == 41 { return back; }
+        if i == 42 { return forward; }
+        if i == 43 { return up; }
+        if i == 44 { return plus; }
+        if i == 45 { return close; }
+        if i == 46 { return sidebar; }
+        if i == 47 { return download; }
+        if i == 48 { return play; }
+        if i == 49 { return stop; }
+        if i == 50 { return check; }
+        if i == 51 { return keyboard; }
+        if i == 52 { return code; }
+        if i == 53 { return down; }
+        if i == 54 { return minus; }
+        if i == 55 { return columns; }
+        if i == 56 { return speaker; }
+        if i == 57 { return pictures; }
+        if i == 58 { return details; }
+        return chevron-right;
+    }
 
     // File-type icon by category (see Theme.category-color).
     public pure function for-category(cat: int) -> image {

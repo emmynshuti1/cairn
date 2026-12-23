@@ -50,6 +50,12 @@ palettes! {
     "sakura" "Sakura" false: 0xFBEEF2 0xF5E3E9 0xFFFBFC 0xFDF3F6 0xFFFFFF 0xEFD3DC 0xE0B8C5 0x34202A 0x775966 0xA38592 0xF9E7ED 0xF3D9E1 0xC84B78;
 }
 
+/// High contrast, dark and light: in place of the chosen theme while it is on.
+const STRONG: [Palette; 2] = [
+    Palette { id: "strong-dark", name: "High contrast", dark: true, window: 0x000000, sidebar: 0x000000, surface: 0x000000, surface_alt: 0x0C0C0C, raised: 0x0C0C0C, border: 0xA8A8A8, border_strong: 0xFFFFFF, text: 0xFFFFFF, muted: 0xF2F2F2, faint: 0xD6D6D6, hover: 0x173A63, pressed: 0x22518A, accent: 0x5CD6FF },
+    Palette { id: "strong-light", name: "High contrast", dark: false, window: 0xFFFFFF, sidebar: 0xFFFFFF, surface: 0xFFFFFF, surface_alt: 0xF4F4F4, raised: 0xFFFFFF, border: 0x555555, border_strong: 0x000000, text: 0x000000, muted: 0x1C1C1C, faint: 0x3C3C3C, hover: 0xCFE2FF, pressed: 0xAFCDFA, accent: 0x0046B8 },
+];
+
 /// Accent swatches offered in Settings. 0–2 keep their numbers from earlier
 /// versions (Glacier, Ember, Dusk).
 pub const ACCENTS: [(&str, u32); 12] = [
@@ -186,12 +192,18 @@ impl App {
 
     fn current_palette(&self) -> &'static Palette {
         let dark = self.is_dark();
+        if self.high_contrast() {
+            return &STRONG[if dark { 0 } else { 1 }];
+        }
         let id = self.db.get(if dark { "theme-dark" } else { "theme-light" }).unwrap_or_default();
         palette(&id, dark)
     }
 
     /// The accent the user chose: a custom hex colour, a swatch, or the theme's.
     fn accent_colour(&self, p: &Palette) -> u32 {
+        if p.id.starts_with("strong") {
+            return p.accent;
+        }
         match self.db.get("accent").as_deref() {
             Some(v) if v.starts_with('#') => parse_hex(v).unwrap_or(p.accent),
             Some("theme") | None => p.accent,
@@ -218,8 +230,13 @@ impl App {
         let p = self.current_palette();
         let accent = self.accent_colour(p);
         t.set_dark(p.dark);
+        let prefs = ui.global::<Prefs>();
+        t.set_strong(p.id.starts_with("strong"));
+        t.set_bold(prefs.get_bold_text());
+        t.set_roomy(prefs.get_roomy());
+        t.set_safe_colours(prefs.get_safe_colours());
         // With a background picture the large areas let it shine through.
-        let alpha = if ui.global::<Prefs>().get_has_wallpaper() { 1.0 - ui.global::<Prefs>().get_wallpaper_strength().clamp(0.05, 0.6) } else { 1.0 };
+        let alpha = if prefs.get_has_wallpaper() && !p.id.starts_with("strong") { 1.0 - ui.global::<Prefs>().get_wallpaper_strength().clamp(0.05, 0.6) } else { 1.0 };
         let glass = |c: u32| colour(c).with_alpha(alpha);
         t.set_window(colour(p.window));
         t.set_sidebar(glass(p.sidebar));
@@ -239,7 +256,10 @@ impl App {
         t.set_on_accent(colour(if contrast(accent, 0xFFFFFF) >= 2.6 { 0xFFFFFF } else { 0x15181B }));
         t.set_folder(colour(self.db.get_i32("folder-colour", 0).try_into().ok().and_then(|i: usize| FOLDER_COLOURS.get(i)).map(|c| if p.dark { c.1 } else { mix(c.1, 0x000000, 0.08) }).unwrap_or(0xE3B04B)));
         t.set_compact(ui.global::<Prefs>().get_compact());
-        t.set_text_scale(ui.global::<Prefs>().get_text_size() as f32 / 13.0);
+        let system = if prefs.get_system_text() { cairn::platform::shell::text_scale() } else { 1.0 };
+        let roomy = if prefs.get_roomy() { 1.22 } else { 1.0 };
+        let most = cairn::platform::shell::work_area().map_or(2.4, |(_, _, w, h)| super::zoom::most_text(w, h - 32.0, roomy));
+        t.set_text_scale((prefs.get_text_size() as f32 / 13.0 * system).min(most));
         t.set_corner_scale(match ui.global::<Prefs>().get_corners() {
             0 => 0.0,
             2 => 1.7,
@@ -249,6 +269,7 @@ impl App {
         t.set_font_family(if font.is_empty() { SharedString::from(cairn::platform::shell::DEFAULT_FONT) } else { font });
         self.refresh_theme_cards();
         self.refresh_terminal_colours();
+        self.fit_zoom();
     }
 
     /// Theme gallery and swatches in Settings.
@@ -354,7 +375,7 @@ mod tests {
     #[test]
     fn every_theme_is_readable() {
         let mut ids = std::collections::HashSet::new();
-        for p in PALETTES {
+        for p in PALETTES.iter().chain(&STRONG) {
             assert!(ids.insert(p.id), "duplicate {}", p.id);
             for (what, c, min) in [("text", p.text, 7.0), ("muted text", p.muted, 4.2)] {
                 assert!(c <= 0xFF_FFFF, "{} {what} is not a colour", p.name);
@@ -363,6 +384,12 @@ mod tests {
                 }
             }
             assert_eq!(luminance(p.window) < 0.2, p.dark, "{}", p.name);
+            if p.id.starts_with("strong") {
+                for c in [p.text, p.muted, p.faint] {
+                    assert!([p.window, p.surface_alt, p.hover].iter().all(|bg| contrast(c, *bg) >= 7.0), "{} {c:06X}", p.id);
+                }
+                assert!(contrast(p.accent, p.window) >= 7.0 && contrast(p.border, p.window) >= 4.5);
+            }
             assert!(contrast(p.accent, p.surface) >= 3.0, "{} accent {:.2}", p.name, contrast(p.accent, p.surface));
         }
     }

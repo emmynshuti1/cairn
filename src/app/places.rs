@@ -107,7 +107,8 @@ impl App {
             let text = if restored.len() == 1 { format!("Restored to {}", restored[0].display()) } else { format!("Restored {} items to their original folders", restored.len()) };
             self.toast(text, 1, None);
         } else {
-            self.error(errors[0].clone());
+            let folder = items.iter().filter_map(|i| i.original.parent()).find(|d| d.is_dir()).map(Path::to_path_buf).unwrap_or_default();
+            self.error_in(&folder, errors[0].clone());
         }
         self.refresh_recycle_summary();
     }

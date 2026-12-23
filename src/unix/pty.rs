@@ -30,6 +30,9 @@ impl Pty {
         on_output: impl Fn(Vec<u8>) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Result<Pty, String> {
+        if crate::dry::held("shell") {
+            return Err("Held back while Cairn checks itself.".into());
+        }
         // Everything is prepared before forking: the child may only call
         // async-signal-safe functions.
         let args: Vec<CString> = split_command_line(command_line).into_iter().filter_map(|a| CString::new(a).ok()).collect();

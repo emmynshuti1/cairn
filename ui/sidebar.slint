@@ -1,11 +1,23 @@
 // Sidebar: Home, Quick access, drives, workspaces and tools.
 
-import { ScrollView } from "std-widgets.slint";
+
 import { Theme } from "theme.slint";
 import { TipArea } from "tooltip.slint";
 import { Icons } from "icons.slint";
-import { Glyph, SectionTitle, UsageBar } from "widgets.slint";
-import { HomeData, Bridge, PaneData, PlaceItem, TabKind, Prefs, TagRow } from "state.slint";
+import { Glyph, SectionTitle, UsageBar, IconButton, Motion, TabStop } from "widgets.slint";
+import { Follow, Scroller } from "motion.slint";
+import { FocusRequest, HomeData, Bridge, PaneData, PaneState, PlaceItem, TabKind, Prefs, TagRow, LayoutData } from "state.slint";
+
+// Icons only: the names move into the tooltips.
+global Rail { in-out property <bool> on; }
+
+// A section's title, or a thin line where there is no room for it.
+component SideHead inherits Rectangle {
+    in property <string> text;
+    height: Rail.on ? 13px : 30px * Theme.grow;
+    if !Rail.on: SectionTitle { x: 10px; y: parent.height - self.height - 4px; text: root.text; }
+    if Rail.on: Rectangle { x: 12px; y: 6px; width: parent.width - 24px; height: 1px; background: Theme.border; }
+}
 
 component SideItem inherits Rectangle {
     in property <string> label;
@@ -16,20 +28,29 @@ component SideItem inherits Rectangle {
     in property <bool> droppable: false;
     in property <string> badge;
     in property <string> hint;
+    in property <bool> here;        // what the active pane shows
+    in property <int> region;
     callback activated();
     callback activated-new-tab();
     height: Theme.sidebar-row;
     border-radius: 6px * Theme.corner-scale;
-    background: drop.has-drag ? Theme.selection-strong : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    background: drop.has-drag ? Theme.selection-strong : touch.pressed ? Theme.pressed : here ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Motion.quick; }
+    TabStop { tip: Rail.on; name: root.label; region: root.region; radius: root.border-radius; pressed => { root.activated(); } }
     accessible-role: button;
     accessible-label: label;
+    accessible-item-selected: here;
+    // Grows out of the middle when the place is opened.
+    property <length> mark: root.here ? 16px : 0px;
+    animate mark { duration: Motion.normal; easing: Motion.spring; }
+    if root.mark > 0.5px: Rectangle { x: 0px; y: (parent.height - self.height) / 2; width: 3px; height: root.mark; border-radius: 1.5px; background: Theme.accent; }
     accessible-action-default => { activated(); }
     drop := DropArea {
         enabled: root.droppable;
         can-drop(e) => { return Bridge.drop-path-action(root.path, e.data); }
         dropped(e) => { return Bridge.drop-on-path(root.path, e.data); }
         touch := TipArea {
-            tip: root.hint != "" ? root.hint : root.path != "" ? root.path : root.label;
+            tip: (Rail.on && (root.hint != "" || root.path != "") ? root.label + "\n" : "") + (root.hint != "" ? root.hint : root.path != "" ? root.path : root.label);
             mouse-cursor: pointer;
             clicked => { root.activated(); }
             pointer-event(e) => {
@@ -44,9 +65,10 @@ component SideItem inherits Rectangle {
         padding-left: 10px;
         padding-right: 8px;
         spacing: 10px;
+        alignment: Rail.on ? center : stretch;
         Glyph { source: root.icon; y: (parent.height - self.height) / 2; tint: root.tint; }
-        Text { text: root.label; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; font-size: Theme.font-body; }
-        if root.badge != "": Rectangle {
+        if !Rail.on: Text { text: root.label; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; font-size: Theme.font-body; }
+        if root.badge != "" && !Rail.on: Rectangle {
             width: max(20px, bt.preferred-width + 10px);
             height: 18px;
             y: (parent.height - self.height) / 2;
@@ -54,6 +76,14 @@ component SideItem inherits Rectangle {
             background: Theme.accent;
             bt := Text { text: root.badge; color: Theme.on-accent; font-size: 11px; font-weight: 600; }
         }
+    }
+    if root.badge != "" && Rail.on: Rectangle {
+        x: parent.width / 2 + 4px;
+        y: 4px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.accent;
     }
 }
 
@@ -65,8 +95,10 @@ component SideTag inherits Rectangle {
     background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: "Tag " + tag.name;
+    accessible-action-default => { Bridge.open-tag(root.tag.index); }
+    TabStop { name: "Tag " + root.tag.name; active: root.tag.count > 0; radius: root.border-radius; pressed => { Bridge.open-tag(root.tag.index); } }
     touch := TipArea {
-        tip: "Everything tagged \"" + root.tag.name + "\"";
+        tip: "Everything tagged \"" + root.tag.name + "\"" + (Rail.on ? " (" + root.tag.count + ")" : "");
         mouse-cursor: pointer;
         clicked => { Bridge.open-tag(root.tag.index); }
         pointer-event(e) => {
@@ -79,19 +111,28 @@ component SideTag inherits Rectangle {
         padding-left: 12px;
         padding-right: 10px;
         spacing: 12px;
+        alignment: Rail.on ? center : stretch;
         Rectangle { width: 12px; height: 12px; y: (parent.height - self.height) / 2; border-radius: 6px; background: Theme.tag-color(root.tag.index + 1); }
-        Text { text: root.tag.name; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-        Text { text: root.tag.count; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
+        if !Rail.on: Text { text: root.tag.name; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if !Rail.on: Text { text: root.tag.count; color: Theme.text-faint; font-size: Theme.font-small; vertical-alignment: center; }
     }
 }
 
 component DriveItem inherits Rectangle {
     in property <PlaceItem> item;
-    height: Theme.compact ? 40px : 46px;
+    in property <bool> here;
+    height: (Theme.compact ? 40px : 46px) * Theme.grow;
     border-radius: 6px * Theme.corner-scale;
-    background: drop.has-drag ? Theme.selection-strong : touch.has-hover ? Theme.hover : transparent;
+    background: drop.has-drag ? Theme.selection-strong : here ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Motion.quick; }
+    property <length> mark: root.here ? 16px : 0px;
+    animate mark { duration: Motion.normal; easing: Motion.spring; }
+    if root.mark > 0.5px: Rectangle { x: 0px; y: (parent.height - self.height) / 2; width: 3px; height: root.mark; border-radius: 1.5px; background: Theme.accent; }
     accessible-role: button;
     accessible-label: item.label + ", " + item.detail;
+    accessible-item-selected: here;
+    accessible-action-default => { Bridge.navigate(PaneData.active-pane, root.item.path); }
+    TabStop { tip: Rail.on; name: root.item.label + ", " + root.item.detail; radius: root.border-radius; pressed => { Bridge.navigate(PaneData.active-pane, root.item.path); } }
     drop := DropArea {
         can-drop(e) => { return Bridge.drop-path-action(root.item.path, e.data); }
         dropped(e) => { return Bridge.drop-on-path(root.item.path, e.data); }
@@ -111,8 +152,9 @@ component DriveItem inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 10px;
+        alignment: Rail.on ? center : stretch;
         Glyph { source: Icons.for-place(root.item.kind); y: (parent.height - self.height) / 2; }
-        VerticalLayout {
+        if !Rail.on: VerticalLayout {
             alignment: center;
             spacing: 4px;
             HorizontalLayout {
@@ -125,52 +167,73 @@ component DriveItem inherits Rectangle {
 
 export component Sidebar inherits Rectangle {
     in property <int> ops-count;
+    in property <bool> rail;
+    changed rail => { Rail.on = self.rail; }
+    init => { Rail.on = self.rail; }
     background: Theme.sidebar;
+    property <PaneState> shown: PaneData.active-pane == 0 ? PaneData.left : PaneData.right;
+    property <string> here: shown.kind == TabKind.folder ? shown.path : "";
     VerticalLayout {
         // Brand
         HorizontalLayout {
-            height: 50px;
-            padding-left: 16px;
-            padding-right: 12px;
+            height: 50px * Theme.grow;
+            padding-left: root.rail ? 8px : 16px;
+            padding-right: root.rail ? 8px : 8px;
             spacing: 10px;
+            alignment: root.rail ? center : stretch;
             Image { source: Icons.cairn; width: 24px; height: 24px; y: (parent.height - self.height) / 2; }
-            Text { text: "Cairn"; color: Theme.text; font-size: 17px; font-weight: 700; vertical-alignment: center; letter-spacing: 0.3px; }
-            Rectangle { horizontal-stretch: 1; }
+            if !root.rail: Text { text: "Cairn"; color: Theme.text; font-size: 17px; font-weight: 700; vertical-alignment: center; letter-spacing: 0.3px; horizontal-stretch: 1; }
+            if !root.rail: IconButton {
+                icon: Icons.back;
+                size: 26px;
+                glyph-size: 13px;
+                tooltip: "Show icons only";
+                y: (parent.height - self.height) / 2;
+                clicked => { LayoutData.sidebar-rail = true; Bridge.layout-changed(); }
+            }
         }
-        ScrollView {
+        view := Scroller {
             vertical-stretch: 1;
             content-height: items.preferred-height;
             content-width: self.visible-width;
+            Follow { offset <=> view.content-y; left: view.absolute-position.x; top: view.absolute-position.y; wide: view.width; tall: view.height; all: items.preferred-height; }
             items := VerticalLayout {
+                y: FocusRequest.nudge;
                 width: parent.visible-width;
-                padding-left: 8px;
-                padding-right: 8px;
+                padding-left: root.rail ? 6px : 8px;
+                padding-right: root.rail ? 6px : 8px;
                 padding-bottom: 12px;
+                // Back to names, while there is room for them.
+                if root.rail && LayoutData.sidebar-rail: SideItem {
+                    label: "Show names";
+                    icon: Icons.forward;
+                    activated => { LayoutData.sidebar-rail = false; Bridge.layout-changed(); }
+                }
                 spacing: 1px;
                 alignment: start;
                 SideItem {
                     label: "Home";
+                    region: 2;
                     icon: Icons.home;
                     tint: Theme.accent;
+                    here: root.shown.kind == TabKind.home;
                     activated => { Bridge.open-tool(PaneData.active-pane, TabKind.home); }
                 }
-                if Prefs.side-quick: Rectangle { height: 10px; }
-                if Prefs.side-quick: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "QUICK ACCESS"; } }
+                if Prefs.side-quick: SideHead { text: "QUICK ACCESS"; }
                 for q in Prefs.side-quick ? HomeData.quick-all : []: SideItem {
                     label: q.label;
                     icon: Icons.for-place(q.kind);
                     tint: Theme.category-color(0);
                     path: q.path;
+                    here: q.path == root.here;
                     context-kind: "quick";
                     droppable: true;
                     activated => { Bridge.navigate(PaneData.active-pane, q.path); }
                     activated-new-tab => { Bridge.navigate-new-tab(PaneData.active-pane, q.path); }
                 }
-                if Prefs.side-drives: Rectangle { height: 10px; }
-                if Prefs.side-drives: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "DRIVES"; } }
-                for d in Prefs.side-drives ? HomeData.drives : []: DriveItem { item: d; }
-                if Prefs.side-workspaces && HomeData.workspaces.length > 0: Rectangle { height: 10px; }
-                if Prefs.side-workspaces && HomeData.workspaces.length > 0: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "WORKSPACES"; } }
+                if Prefs.side-drives: SideHead { text: "DRIVES"; }
+                for d in Prefs.side-drives ? HomeData.drives : []: DriveItem { item: d; here: d.path == root.here; }
+                if Prefs.side-workspaces && HomeData.workspaces.length > 0: SideHead { text: "WORKSPACES"; }
                 for w in Prefs.side-workspaces ? HomeData.workspaces : []: SideItem {
                     label: w.name;
                     icon: Icons.workspace;
@@ -178,8 +241,7 @@ export component Sidebar inherits Rectangle {
                     context-kind: "workspace";
                     activated => { Bridge.open-workspace(w.name); }
                 }
-                if Prefs.side-workspaces && HomeData.searches.length > 0: Rectangle { height: 10px; }
-                if Prefs.side-workspaces && HomeData.searches.length > 0: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "SAVED SEARCHES"; } }
+                if Prefs.side-workspaces && HomeData.searches.length > 0: SideHead { text: "SAVED SEARCHES"; }
                 for q in Prefs.side-workspaces ? HomeData.searches : []: SideItem {
                     label: q.name;
                     hint: q.detail;
@@ -190,18 +252,18 @@ export component Sidebar inherits Rectangle {
                 }
                 // Only tags that are in use take up room here.
                 property <int> tagged: (HomeData.tags[0].count > 0 ? 1 : 0) + (HomeData.tags[1].count > 0 ? 1 : 0) + (HomeData.tags[2].count > 0 ? 1 : 0) + (HomeData.tags[3].count > 0 ? 1 : 0) + (HomeData.tags[4].count > 0 ? 1 : 0) + (HomeData.tags[5].count > 0 ? 1 : 0) + (HomeData.tags[6].count > 0 ? 1 : 0);
-                if items.tagged > 0: Rectangle { height: 10px; }
-                if items.tagged > 0: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "TAGS"; } }
+                if items.tagged > 0: SideHead { text: "TAGS"; }
                 for t in HomeData.tags: SideTag { tag: t; }
-                Rectangle { height: 10px; }
-                if Prefs.side-tools: HorizontalLayout { padding-left: 10px; height: 20px; SectionTitle { text: "TOOLS"; } }
-                if Prefs.side-tools: SideItem { label: "Search"; hint: "Search this folder and its subfolders (Ctrl+F)"; icon: Icons.search; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.search); } }
-                if Prefs.side-tools: SideItem { label: "Storage"; hint: "See what's using space in a folder or drive"; icon: Icons.storage; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.storage); } }
-                if Prefs.side-tools: SideItem { label: "Duplicates"; hint: "Find files with identical contents"; icon: Icons.duplicates; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.duplicates); } }
+                if Prefs.side-tools: SideHead { text: "TOOLS"; }
+                if !Prefs.side-tools: Rectangle { height: 10px; }
+                if Prefs.side-tools: SideItem { label: "Search"; hint: "Search this folder and its subfolders (Ctrl+F)"; icon: Icons.search; here: root.shown.kind == TabKind.search; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.search); } }
+                if Prefs.side-tools: SideItem { label: "Storage"; hint: "See what's using space in a folder or drive"; icon: Icons.storage; here: root.shown.kind == TabKind.storage; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.storage); } }
+                if Prefs.side-tools: SideItem { label: "Duplicates"; hint: "Find files with identical contents"; icon: Icons.duplicates; here: root.shown.kind == TabKind.duplicates; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.duplicates); } }
                 if Prefs.side-tools: SideItem {
                     label: "Recycle Bin";
                     hint: "Restore or permanently delete items you deleted";
                     icon: Icons.trash;
+                    here: root.shown.kind == TabKind.recycle;
                     badge: HomeData.recycle-count > 0 ? HomeData.recycle-count : "";
                     activated => { Bridge.open-tool(PaneData.active-pane, TabKind.recycle); }
                 }
@@ -211,7 +273,7 @@ export component Sidebar inherits Rectangle {
                     badge: root.ops-count > 0 ? root.ops-count : "";
                     activated => { Bridge.command("toggle-operations"); }
                 }
-                SideItem { label: "Settings"; hint: "Settings (Ctrl+,)"; icon: Icons.settings; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.settings); } }
+                SideItem { label: "Settings"; hint: "Settings (Ctrl+,)"; icon: Icons.settings; here: root.shown.kind == TabKind.settings; activated => { Bridge.open-tool(PaneData.active-pane, TabKind.settings); } }
             }
         }
     }

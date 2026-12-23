@@ -192,6 +192,9 @@ pub struct Tab {
     pub history: Vec<Location>,
     pub cursor: usize,
     pub look: ListLook,
+    /// The look of the folders in this tab while it shows the Recycle Bin,
+    /// an archive or a search, which have their own.
+    pub folder_look: Option<ListLook>,
     /// Groups ticked in the column drop-downs.
     pub picks: HashMap<Col, HashSet<String>>,
     pub filter: String,
@@ -206,11 +209,16 @@ pub struct Tab {
 
 impl Tab {
     pub fn new(loc: Location, look: ListLook) -> Tab {
-        Tab { history: vec![loc], cursor: 0, look, picks: HashMap::new(), filter: String::new(), search: SearchData::default(), storage: StorageData::default(), dups: DupsData::default(), recycle: Vec::new(), archive: None }
+        Tab { history: vec![loc], cursor: 0, look, folder_look: None, picks: HashMap::new(), filter: String::new(), search: SearchData::default(), storage: StorageData::default(), dups: DupsData::default(), recycle: Vec::new(), archive: None }
     }
 
     pub fn location(&self) -> &Location {
         &self.history[self.cursor]
+    }
+
+    /// The same place under a new path.
+    pub fn replace(&mut self, loc: Location) {
+        self.history[self.cursor] = loc;
     }
 
     pub fn push(&mut self, loc: Location) {
@@ -280,6 +288,12 @@ pub struct Pane {
     /// Columns with their widths, and the same for the UI.
     pub columns: Vec<(Col, f32)>,
     pub column_specs: Rc<slint::VecModel<ColumnSpec>>,
+    /// The column view: folders around this one, and in the selected one.
+    pub parents: Vec<crate::SideColumn>,
+    pub peek: crate::SideColumn,
+    pub peek_path: PathBuf,
+    /// How wide the list is; the name column fills what the others leave.
+    pub list_width: f32,
     pub deep: DeepFilter,
     /// Where the filter text was typed; it is dropped when leaving.
     pub filter_for: Option<Location>,
@@ -315,6 +329,10 @@ impl Pane {
             grid: Rc::new(super::model::GridModel(model.clone())),
             model,
             columns: columns::default_layout(),
+            list_width: 0.0,
+            parents: Vec::new(),
+            peek: crate::SideColumn::default(),
+            peek_path: PathBuf::new(),
             column_specs: Rc::new(slint::VecModel::default()),
             deep: DeepFilter::default(),
             filter_for: None,

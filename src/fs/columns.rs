@@ -336,6 +336,17 @@ pub fn parse_layout(s: &str) -> Vec<(Col, f32)> {
     v
 }
 
+/// The name column fills what the other columns leave, within reason, until
+/// it is given a width of its own (anything but its default).
+pub fn fill_name(cols: &mut [(Col, f32)], list_width: f32) {
+    const PADDING: f32 = 26.0;
+    if list_width < 1.0 || !cols.first().is_some_and(|c| *c == (Col::Name, Col::Name.default_width())) {
+        return;
+    }
+    let others: f32 = cols[1..].iter().map(|c| c.1).sum();
+    cols[0].1 = (list_width - others - PADDING).clamp(168.0, 620.0);
+}
+
 pub fn format_layout(v: &[(Col, f32)]) -> String {
     v.iter().map(|(c, w)| format!("{}:{w:.0}", *c as i32)).collect::<Vec<_>>().join(",")
 }
@@ -352,6 +363,19 @@ mod tests {
 
     fn entry(name: &str, size: u64, modified: Option<SystemTime>) -> Entry {
         Entry { name: name.into(), path: PathBuf::from(name), size, modified, ..Default::default() }
+    }
+
+    #[test]
+    fn the_name_column_fills_the_list_until_it_is_resized() {
+        let mut c = vec![(Col::Name, 320.0), (Col::Modified, 150.0), (Col::Type, 130.0)];
+        fill_name(&mut c, 800.0);
+        assert_eq!(c[0].1, 800.0 - 280.0 - 26.0);
+        c[0].1 = 320.0;
+        fill_name(&mut c, 300.0); // narrow: the name stays readable, the list scrolls
+        assert_eq!(c[0].1, 168.0);
+        c[0].1 = 250.0;
+        fill_name(&mut c, 800.0);
+        assert_eq!(c[0].1, 250.0);
     }
 
     #[test]

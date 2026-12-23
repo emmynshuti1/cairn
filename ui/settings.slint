@@ -1,49 +1,72 @@
 // Settings: appearance, behaviour, keyboard, search, terminal, previews, about.
 
-import { ScrollView, ComboBox, LineEdit, SpinBox, ListView, AboutSlint, Slider } from "std-widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
+import { ComboBox, LineEdit, SpinBox, Slider } from "controls.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Glyph, TextButton, Segmented, ToggleRow, Card, SectionTitle, HLine, VLine, IconButton } from "widgets.slint";
+import { Glyph, TextButton, Segmented, ToggleRow, Card, SectionTitle, HLine, VLine, IconButton, Motion, TabStop } from "widgets.slint";
 import { TipArea } from "tooltip.slint";
-import { Prefs, Bridge, LayoutData, ThemeCard, Swatch, ShellRow, PaneData } from "state.slint";
+import { Replay, Follow, Scroller } from "motion.slint";
+import { FocusRequest, Prefs, Bridge, LayoutData, ThemeCard, Swatch, ShellRow, PaneData } from "state.slint";
+
+// Set by the page: how wide it is. Narrow pages put a setting's control
+// below its text and show the sections as icons.
+global Space {
+    in-out property <length> page: 600px;
+    in-out property <bool> icons;
+    out property <bool> stacked: page < 430px * Theme.grow;
+}
 
 component RailItem inherits Rectangle {
     in property <string> text;
     in property <image> icon;
     in property <int> index;
-    height: 34px;
+    height: 34px * Theme.grow;
     border-radius: 6px * Theme.corner-scale;
     background: Prefs.section == index ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
     accessible-role: tab;
     accessible-label: text;
     accessible-item-selected: Prefs.section == index;
-    touch := TouchArea {
+    accessible-action-default => { Prefs.section = root.index; }
+    animate background { duration: Motion.quick; }
+    TabStop { name: root.text; radius: root.border-radius; pressed => { Prefs.section = root.index; } }
+    touch := TipArea {
+        tip: Space.icons ? root.text : "";
         mouse-cursor: pointer;
         clicked => { Prefs.section = root.index; }
     }
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: Space.icons ? 0px : 10px;
         spacing: 10px;
+        alignment: Space.icons ? center : stretch;
         Glyph { source: root.icon; y: (parent.height - self.height) / 2; tint: Prefs.section == root.index ? Theme.accent : Theme.text-muted; }
-        Text { text: root.text; color: Theme.text; vertical-alignment: center; }
+        if !Space.icons: Text { text: root.text; color: Theme.text; vertical-alignment: center; overflow: elide; }
     }
 }
 
-component SettingRow inherits HorizontalLayout {
+component SettingRow inherits Rectangle {
     in property <string> title;
     in property <string> description;
-    min-height: 52px;
-    spacing: 16px;
-    padding-top: 6px;
-    padding-bottom: 6px;
-    VerticalLayout {
-        alignment: center;
+    property <length> control-w: min(controls.preferred-width, Space.page);
+    property <bool> bare: controls.preferred-width < 1px;
+    min-height: Space.stacked && !bare ? words.preferred-height + controls.preferred-height + 22px : max(52px, max(words.preferred-height, controls.preferred-height) + 12px);
+    words := VerticalLayout {
+        x: 0px;
+        y: Space.stacked && !root.bare ? 8px : (root.height - self.height) / 2;
+        width: root.bare || Space.stacked ? root.width : max(40px, root.width - root.control-w - 16px);
+        height: self.preferred-height;
         spacing: 2px;
-        horizontal-stretch: 1;
-        Text { text: root.title; color: Theme.text; }
+        Text { text: root.title; color: Theme.text; font-size: Theme.font-body; wrap: word-wrap; }
         if root.description != "": Text { text: root.description; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
     }
-    @children
+    controls := HorizontalLayout {
+        x: Space.stacked ? 0px : root.width - self.width;
+        y: Space.stacked ? words.y + words.height + 6px : (root.height - self.height) / 2;
+        width: root.control-w;
+        height: self.preferred-height;
+        spacing: 8px;
+        @children
+    }
 }
 
 component Page inherits VerticalLayout {
@@ -67,6 +90,9 @@ component ThemeTile inherits Rectangle {
     accessible-role: button;
     accessible-label: card.name + " theme";
     accessible-checked: card.selected;
+    accessible-action-default => { Bridge.choose-theme(root.card.id); }
+    animate background { duration: Motion.quick; }
+    TabStop { name: root.card.name + " theme"; radius: root.border-radius; pressed => { Bridge.choose-theme(root.card.id); } }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { Bridge.choose-theme(root.card.id); }
@@ -134,7 +160,10 @@ component Dot inherits Rectangle {
     accessible-role: button;
     accessible-label: name;
     accessible-checked: selected;
+    accessible-action-default => { root.chosen(); }
+    TabStop { tip: true; name: root.name; radius: 14px; pressed => { root.chosen(); } }
     Rectangle {
+        animate width { duration: Motion.normal; easing: Motion.spring; }
         width: root.selected ? 18px : 22px;
         height: self.width;
         border-radius: self.width / 2;
@@ -147,6 +176,16 @@ component Dot inherits Rectangle {
     }
 }
 
+// Colours in as many lines as they need.
+component Dots inherits Rectangle {
+    in property <int> count;
+    property <length> step: 34px * Theme.grow;
+    out property <int> cols: max(1, floor((Space.page + 6px) / step));
+    height: Math.ceil(count / cols) * step;
+    pure public function left(i: int) -> length { return Math.mod(i, self.cols) * self.step + 1px; }
+    pure public function top(i: int) -> length { return Math.floor(i / self.cols) * self.step + 1px; }
+}
+
 component FontBox inherits ComboBox {
     in property <[string]> fonts;
     width: 240px;
@@ -155,7 +194,7 @@ component FontBox inherits ComboBox {
 
 component ShellLine inherits Rectangle {
     in property <ShellRow> shell;
-    height: 46px;
+    height: 46px * Theme.grow;
     border-radius: 6px * Theme.corner-scale;
     background: hover.has-hover ? Theme.hover : transparent;
     hover := TouchArea { }
@@ -170,7 +209,8 @@ component ShellLine inherits Rectangle {
             Text { text: root.shell.name + (root.shell.is-default ? "  ·  default" : ""); color: Theme.text; overflow: elide; }
             Text { text: root.shell.detail; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; }
         }
-        if root.shell.installed && !root.shell.is-default: TextButton { text: "Make default"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("default", root.shell.id); } }
+        if root.shell.installed && !root.shell.is-default && Space.stacked: IconButton { icon: Icons.star; tooltip: "Make default"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("default", root.shell.id); } }
+        if root.shell.installed && !root.shell.is-default && !Space.stacked: TextButton { text: "Make default"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("default", root.shell.id); } }
         if root.shell.installed: TextButton { text: "Open"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("open", root.shell.id); } }
         if !root.shell.installed: TextButton { text: "Install…"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("install", root.shell.id); } }
         if root.shell.custom: IconButton { icon: Icons.close; size: 28px; glyph-size: 12px; tooltip: "Remove this terminal"; y: (parent.height - self.height) / 2; clicked => { Bridge.shell-action("remove", root.shell.id); } }
@@ -183,7 +223,7 @@ component ShortcutLine inherits Rectangle {
     in property <string> chord;
     in property <bool> is-default;
     in property <string> conflict;
-    height: conflict != "" ? 52px : 38px;
+    height: (conflict != "" ? 52px : 38px) * Theme.grow;
     border-radius: 6px * Theme.corner-scale;
     background: Prefs.recording-index == index ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
     touch := TouchArea { }
@@ -198,8 +238,8 @@ component ShortcutLine inherits Rectangle {
             if root.conflict != "": Text { text: "Also used by: " + root.conflict; color: Theme.warning; font-size: Theme.font-small; overflow: elide; }
         }
         Rectangle {
-            width: 170px;
-            height: 28px;
+            width: min((Space.stacked ? 130px : 170px) * Theme.grow, Space.page * 0.55);
+            height: 28px * Theme.grow;
             y: (parent.height - self.height) / 2;
             border-radius: 5px * Theme.corner-scale;
             border-width: 1px;
@@ -207,9 +247,14 @@ component ShortcutLine inherits Rectangle {
             background: Theme.surface-alt;
             accessible-role: button;
             accessible-label: "Change shortcut for " + root.title;
+            accessible-action-default => { Prefs.recording-index = root.index; }
+            TabStop { name: "Change shortcut for " + root.title; radius: parent.border-radius; pressed => { Prefs.recording-index = root.index; } }
             Text {
                 text: Prefs.recording-index == root.index ? "Press keys… (Esc cancels)" : root.chord == "" ? "Not assigned" : root.chord;
                 color: Prefs.recording-index == root.index ? Theme.accent : root.chord == "" ? Theme.text-faint : Theme.text;
+                width: parent.width - 6px;
+                horizontal-alignment: center;
+                overflow: elide;
                 font-size: Theme.font-small + 0.5px;
                 font-family: root.chord == "" || Prefs.recording-index == root.index ? "" : Theme.mono-family;
             }
@@ -218,7 +263,7 @@ component ShortcutLine inherits Rectangle {
                 clicked => { Prefs.recording-index = Prefs.recording-index == root.index ? -1 : root.index; }
             }
         }
-        IconButton {
+        if !Space.stacked || !root.is-default: IconButton {
             icon: Icons.undo;
             size: 28px;
             glyph-size: 14px;
@@ -232,16 +277,43 @@ component ShortcutLine inherits Rectangle {
 
 export component SettingsView inherits Rectangle {
     background: Theme.surface;
+    property <bool> icons: self.width < 620px * Theme.grow;
+    property <length> rail-w: icons ? 52px : 200px * Theme.grow;
+    property <length> pad: self.width < 620px * Theme.grow ? 16px : 28px;
+    property <length> page-w: self.width - rail-w - 2 * pad - 12px;
+    changed page-w => { Space.page = self.page-w; }
+    changed icons => { Space.icons = self.icons; }
+    init => { Space.page = self.page-w; Space.icons = self.icons; }
     HorizontalLayout {
         // Rail
         Rectangle {
-            width: 200px;
+            width: root.rail-w;
             background: Theme.surface-alt;
-            VerticalLayout {
-                padding: 12px;
+            // Low windows and large zoom: the list scrolls, with the wheel and
+            // with Tab, and shows the page that is open.
+            rail := Scroller {
+                content-width: self.visible-width;
+                content-height: tabs.preferred-height;
+                property <int> open: Prefs.section;
+                function reveal() {
+                    // Pages in the order they stand here.
+                    let n = self.open == 0 ? 0 : self.open == 8 ? 1 : self.open == 7 ? 2 : self.open + 2;
+                    let top = tabs.padding-top + n * (34px * Theme.grow + tabs.spacing);
+                    if top + self.content-y < 0px { self.content-y = -top; }
+                    else if top + 34px * Theme.grow + self.content-y > self.visible-height { self.content-y = self.visible-height - top - 34px * Theme.grow - tabs.padding-top; }
+                }
+                changed open => { reveal(); }
+                property <length> room: self.visible-height;
+                changed room => { reveal(); }
+                Follow { offset <=> rail.content-y; left: rail.absolute-position.x; top: rail.absolute-position.y; wide: rail.width; tall: rail.height; all: tabs.preferred-height; }
+                tabs := VerticalLayout {
+                y: FocusRequest.nudge;
+                width: parent.visible-width;
+                padding: root.icons ? 8px : 12px;
                 spacing: 2px;
                 alignment: start;
                 RailItem { text: "Personalize"; icon: Icons.sun; index: 0; }
+                RailItem { text: "Accessibility"; icon: Icons.access; index: 8; }
                 RailItem { text: "Layout & startup"; icon: Icons.sidebar; index: 7; }
                 RailItem { text: "Behaviour"; icon: Icons.settings; index: 1; }
                 RailItem { text: "Keyboard"; icon: Icons.keyboard; index: 2; }
@@ -249,21 +321,30 @@ export component SettingsView inherits Rectangle {
                 RailItem { text: "Terminal"; icon: Icons.terminal; index: 4; }
                 RailItem { text: "Previews"; icon: Icons.preview; index: 5; }
                 RailItem { text: "About"; icon: Icons.info; index: 6; }
+                }
             }
         }
         VLine { }
-        if Prefs.finding: VerticalLayout {
-            padding: 28px;
+        if Prefs.finding: hits := Scroller {
+            content-width: self.visible-width;
+            content-height: results.preferred-height;
+            Follow { offset <=> hits.content-y; left: hits.absolute-position.x; top: hits.absolute-position.y; wide: hits.width; tall: hits.height; all: results.preferred-height; }
+            results := VerticalLayout {
+            y: FocusRequest.nudge;
+            width: parent.visible-width;
+            padding: root.pad;
             spacing: 6px;
             alignment: start;
             Text { text: Prefs.found.length == 0 ? "No setting found" : "Settings found"; color: Theme.text; font-size: Theme.font-heading; font-weight: 600; }
             Rectangle { height: 6px; }
             for h in Prefs.found: Rectangle {
-                height: 44px;
+                height: 44px * Theme.grow;
                 border-radius: 6px * Theme.corner-scale;
                 background: ht.has-hover ? Theme.hover : Theme.surface-alt;
                 accessible-role: button;
                 accessible-label: h.title;
+                accessible-action-default => { Prefs.section = h.section; Bridge.filter-changed(PaneData.active-pane, ""); }
+                TabStop { name: h.title; radius: parent.border-radius; pressed => { Prefs.section = h.section; Bridge.filter-changed(PaneData.active-pane, ""); } }
                 ht := TouchArea { mouse-cursor: pointer; clicked => { Prefs.section = h.section; Bridge.filter-changed(PaneData.active-pane, ""); } }
                 HorizontalLayout {
                     padding-left: 14px;
@@ -274,78 +355,80 @@ export component SettingsView inherits Rectangle {
                     Glyph { source: Icons.chevron-right; y: (parent.height - self.height) / 2; }
                 }
             }
-        }
-        if !Prefs.finding && Prefs.section == 2: VerticalLayout {
-            padding: 28px;
-            padding-bottom: 12px;
-            spacing: 10px;
-            Text { text: "Keyboard"; color: Theme.text; font-size: Theme.font-heading; font-weight: 600; }
-            Text { text: "Click a shortcut, then press the new key combination. Changes apply immediately. Conflicts are flagged in amber."; color: Theme.text-muted; wrap: word-wrap; }
-            if Prefs.hotkey-supported: Card {
-                VerticalLayout {
-                    padding: 14px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    SettingRow {
-                        title: "Open Cairn from anywhere";
-                        description: "Works in every program, even when Cairn is closed. Use Ctrl+Alt, Ctrl+Shift or Alt+Shift with a letter, digit or function key.";
-                        Rectangle {
-                            width: 170px;
-                            height: 30px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 5px * Theme.corner-scale;
-                            border-width: 1px;
-                            border-color: Prefs.recording-global ? Theme.accent : Theme.border-strong;
-                            background: Theme.surface-alt;
-                            accessible-role: button;
-                            accessible-label: "Change the shortcut that opens Cairn";
-                            Text {
-                                text: Prefs.recording-global ? "Press keys… (Esc cancels)" : Prefs.global-hotkey == "" ? "Not assigned" : Prefs.global-hotkey;
-                                color: Prefs.recording-global ? Theme.accent : Prefs.global-hotkey == "" ? Theme.text-faint : Theme.text;
-                                font-size: Theme.font-small;
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { Prefs.recording-index = -1; Prefs.recording-global = !Prefs.recording-global; }
-                            }
-                        }
-                        IconButton {
-                            icon: Icons.close;
-                            size: 28px;
-                            glyph-size: 12px;
-                            tooltip: "Remove this shortcut";
-                            enabled: Prefs.global-hotkey != "";
-                            y: (parent.height - self.height) / 2;
-                            clicked => { Prefs.global-hotkey = ""; Bridge.setting-changed("global-hotkey"); }
-                        }
-                    }
-                    HLine { }
-                    ToggleRow {
-                        title: "Win+E opens Cairn instead of File Explorer";
-                        description: "Only for your account, and only this shortcut. Turn it off to give Win+E back to File Explorer.";
-                        checked: Prefs.replace-win-e;
-                        toggled(v) => { Prefs.replace-win-e = v; Bridge.setting-changed("replace-win-e"); }
-                    }
-                }
-            }
-            ListView {
-                vertical-stretch: 1;
-                for s[i] in Prefs.shortcuts: ShortcutLine {
-                    index: i;
-                    title: s.title;
-                    chord: s.chord;
-                    is-default: s.is-default;
-                    conflict: s.conflict;
-                }
             }
         }
-        if !Prefs.finding && Prefs.section != 2: ScrollView {
+        if !Prefs.finding: view := Scroller {
             content-height: page.preferred-height;
             content-width: self.visible-width;
+            property <int> shown: Prefs.section;
+            changed shown => { self.content-y = 0px; turn.go(); }
+            turn := Replay { }
+            Follow { offset <=> view.content-y; left: view.absolute-position.x; top: view.absolute-position.y; wide: view.width; tall: view.height; all: page.preferred-height; }
             page := VerticalLayout {
+                y: (1 - turn.t) * 16px + FocusRequest.nudge;
+                opacity: 0.2 + 0.8 * turn.t;
                 width: parent.visible-width;
-                padding: 28px;
+                padding: root.pad;
                 alignment: start;
+                if Prefs.section == 2: Page {
+                    title: "Keyboard";
+                    subtitle: "Click a shortcut, then press the new key combination. Changes apply immediately. Conflicts are flagged in amber.";
+                    if Prefs.hotkey-supported: Card {
+                        VerticalLayout {
+                            padding: 14px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            SettingRow {
+                                title: "Open Cairn from anywhere";
+                                description: "Works in every program, even when Cairn is closed. Use Ctrl+Alt, Ctrl+Shift or Alt+Shift with a letter, digit or function key.";
+                                Rectangle {
+                                    width: 170px;
+                                    height: 30px * Theme.grow;
+                                    border-radius: 5px * Theme.corner-scale;
+                                    border-width: 1px;
+                                    border-color: Prefs.recording-global ? Theme.accent : Theme.border-strong;
+                                    background: Theme.surface-alt;
+                                    accessible-role: button;
+                                    accessible-label: "Change the shortcut that opens Cairn";
+                                    accessible-action-default => { Prefs.recording-global = true; }
+                                    TabStop { name: "Change the shortcut that opens Cairn"; radius: parent.border-radius; pressed => { Prefs.recording-index = -1; Prefs.recording-global = true; } }
+                                    Text {
+                                        text: Prefs.recording-global ? "Press keys… (Esc cancels)" : Prefs.global-hotkey == "" ? "Not assigned" : Prefs.global-hotkey;
+                                        color: Prefs.recording-global ? Theme.accent : Prefs.global-hotkey == "" ? Theme.text-faint : Theme.text;
+                                        font-size: Theme.font-small;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { Prefs.recording-index = -1; Prefs.recording-global = !Prefs.recording-global; }
+                                    }
+                                }
+                                IconButton {
+                                    icon: Icons.close;
+                                    size: 28px;
+                                    glyph-size: 12px;
+                                    tooltip: "Remove this shortcut";
+                                    enabled: Prefs.global-hotkey != "";
+                                    clicked => { Prefs.global-hotkey = ""; Bridge.setting-changed("global-hotkey"); }
+                                }
+                            }
+                            HLine { }
+                            ToggleRow {
+                                title: "Win+E opens Cairn instead of File Explorer";
+                                description: "Only for your account, and only this shortcut. Turn it off to give Win+E back to File Explorer.";
+                                checked <=> Prefs.replace-win-e;
+                                toggled(v) => { Prefs.replace-win-e = v; Bridge.setting-changed("replace-win-e"); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 6px; }
+                    for s[i] in Prefs.shortcuts: ShortcutLine {
+                        index: i;
+                        title: s.title;
+                        chord: s.chord;
+                        is-default: s.is-default;
+                        conflict: s.conflict;
+                    }
+                }
                 if Prefs.section == 0: Page {
                     title: "Personalize";
                     subtitle: "Make Cairn yours. Everything here applies immediately.";
@@ -353,28 +436,29 @@ export component SettingsView inherits Rectangle {
                         title: "Mode";
                         description: "System follows your computer's light/dark setting and switches between the two themes chosen below.";
                         Segmented {
+                            name: "Mode";
                             options: ["System", "Light", "Dark"];
                             selected: Prefs.theme;
-                            y: (parent.height - self.height) / 2;
                             changed-to(i) => { Prefs.theme = i; Bridge.setting-changed("theme"); }
                         }
                     }
-                    ThemeGallery { title: "Dark themes"; cards: Prefs.dark-themes; available: page.width - 56px; }
-                    ThemeGallery { title: "Light themes"; cards: Prefs.light-themes; available: page.width - 56px; }
+                    ThemeGallery { title: "Dark themes"; cards: Prefs.dark-themes; available: page.width - 2 * root.pad; }
+                    ThemeGallery { title: "Light themes"; cards: Prefs.light-themes; available: page.width - 2 * root.pad; }
                     Rectangle { height: 6px; }
                     HLine { }
                     SettingRow {
                         title: "Accent colour";
                         description: "Pick a swatch, keep the theme's own, or type any colour.";
                     }
+                    accents := Dots {
+                        count: Prefs.accents.length + 1;
+                        Dot { x: accents.left(0); y: accents.top(0); name: "The theme's own accent"; value <=> Prefs.theme-accent; selected: Prefs.accent-choice == "theme"; chosen => { Bridge.choose-accent("theme"); } }
+                        for a[i] in Prefs.accents: Dot { x: accents.left(i + 1); y: accents.top(i + 1); name: a.name; value: a.value; selected: Prefs.accent-choice == "" + i; chosen => { Bridge.choose-accent("" + i); } }
+                    }
                     HorizontalLayout {
                         alignment: start;
-                        spacing: 6px;
-                        Dot { name: "The theme's own accent"; value: Prefs.theme-accent; selected: Prefs.accent-choice == "theme"; chosen => { Bridge.choose-accent("theme"); } }
-                        Rectangle { width: 1px; background: Theme.border; }
-                        for a[i] in Prefs.accents: Dot { name: a.name; value: a.value; selected: Prefs.accent-choice == "" + i; chosen => { Bridge.choose-accent("" + i); } }
-                        Rectangle { width: 4px; }
                         hex := LineEdit {
+                            name: "Accent colour";
                             width: 110px;
                             placeholder-text: "#3DA5F5";
                             accepted(t) => { Bridge.choose-accent("#" + t); }
@@ -383,10 +467,9 @@ export component SettingsView inherits Rectangle {
                     Rectangle { height: 6px; }
                     HLine { }
                     SettingRow { title: "Folder colour"; }
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 6px;
-                        for c[i] in Prefs.folder-colours: Dot { name: c.name; value: c.value; selected: Prefs.folder-colour == i; chosen => { Prefs.folder-colour = i; Bridge.setting-changed("folder-colour"); } }
+                    folders := Dots {
+                        count: Prefs.folder-colours.length;
+                        for c[i] in Prefs.folder-colours: Dot { x: folders.left(i); y: folders.top(i); name: c.name; value: c.value; selected: Prefs.folder-colour == i; chosen => { Prefs.folder-colour = i; Bridge.setting-changed("folder-colour"); } }
                     }
                     Rectangle { height: 6px; }
                     HLine { }
@@ -394,21 +477,23 @@ export component SettingsView inherits Rectangle {
                         title: "Icons";
                         description: "Programs and shortcuts always show their own icon. Choose whether folders and documents use Cairn's icons or your system's.";
                         Segmented {
+                            name: "Icons";
                             options: ["Cairn", "System"];
                             selected: Prefs.system-icons ? 1 : 0;
-                            y: (parent.height - self.height) / 2;
                             changed-to(i) => { Prefs.system-icons = i == 1; Bridge.setting-changed("system-icons"); }
                         }
                     }
                     HLine { }
                     SettingRow {
                         title: "Grid icon size";
-                        description: "Also Ctrl+mouse wheel over the files, or Ctrl+= and Ctrl+-.";
+                        description: "Also Ctrl+Shift+mouse wheel over the files, or Ctrl+Alt+= and Ctrl+Alt+-.";
                         Slider {
+                            name: "Grid icon size";
                             width: 200px;
                             minimum: 40;
                             maximum: 176;
                             value: LayoutData.grid-icon / 1px;
+                            bound: true;
                             changed(v) => { LayoutData.grid-icon = round(v) * 1px; }
                             released(v) => { Bridge.setting-changed("grid-icon"); }
                         }
@@ -417,6 +502,7 @@ export component SettingsView inherits Rectangle {
                     SettingRow {
                         title: "Font";
                         FontBox {
+                            name: "Font";
                             fonts: Prefs.fonts;
                             current-value: Prefs.ui-font == "" ? "System default" : Prefs.ui-font;
                             selected(v) => { Prefs.ui-font = v == "System default" ? "" : v; Bridge.setting-changed("ui-font"); }
@@ -426,10 +512,11 @@ export component SettingsView inherits Rectangle {
                     SettingRow {
                         title: "Text size";
                         SpinBox {
+                            name: "Text size";
                             width: 120px;
                             minimum: 10;
                             maximum: 20;
-                            value: Prefs.text-size;
+                            value <=> Prefs.text-size;
                             edited(v) => { Prefs.text-size = v; Bridge.setting-changed("text-size"); }
                         }
                     }
@@ -437,9 +524,9 @@ export component SettingsView inherits Rectangle {
                     SettingRow {
                         title: "Corners";
                         Segmented {
+                            name: "Corners";
                             options: ["Square", "Rounded", "Extra round"];
                             selected: Prefs.corners;
-                            y: (parent.height - self.height) / 2;
                             changed-to(i) => { Prefs.corners = i; Bridge.setting-changed("corners"); }
                         }
                     }
@@ -447,23 +534,24 @@ export component SettingsView inherits Rectangle {
                     ToggleRow {
                         title: "Compact density";
                         description: "Smaller rows show more items at once.";
-                        checked: Prefs.compact;
+                        checked <=> Prefs.compact;
                         toggled(v) => { Prefs.compact = v; Bridge.setting-changed("compact"); }
                     }
                     HLine { }
                     SettingRow {
                         title: "Background picture";
                         description: Prefs.wallpaper == "" ? "Shows one of your pictures behind the panels." : Prefs.wallpaper;
-                        TextButton { text: "Choose…"; y: (parent.height - self.height) / 2; clicked => { Bridge.pick-wallpaper(); } }
-                        if Prefs.wallpaper != "": TextButton { text: "Remove"; y: (parent.height - self.height) / 2; clicked => { Prefs.wallpaper = ""; Bridge.setting-changed("wallpaper"); } }
+                        TextButton { text: "Choose…"; clicked => { Bridge.pick-wallpaper(); } }
+                        if Prefs.wallpaper != "": TextButton { text: "Remove"; clicked => { Prefs.wallpaper = ""; Bridge.setting-changed("wallpaper"); } }
                     }
                     if Prefs.wallpaper != "": SettingRow {
                         title: "Picture strength";
                         Slider {
+                            name: "Picture strength";
                             width: 200px;
                             minimum: 0.05;
                             maximum: 0.6;
-                            value: Prefs.wallpaper-strength;
+                            value <=> Prefs.wallpaper-strength;
                             released(v) => { Prefs.wallpaper-strength = v; Bridge.setting-changed("wallpaper-strength"); }
                         }
                     }
@@ -471,7 +559,95 @@ export component SettingsView inherits Rectangle {
                     SettingRow {
                         title: "Start over";
                         description: "Puts everything on this page back to how Cairn came. Files, tabs and other settings aren't touched.";
-                        TextButton { text: "Reset look"; y: (parent.height - self.height) / 2; clicked => { Bridge.reset-personalization(); } }
+                        TextButton { text: "Reset look"; clicked => { Bridge.reset-personalization(); } }
+                    }
+                }
+                if Prefs.section == 8: Page {
+                    title: "Accessibility";
+                    subtitle: "Make Cairn easier to see, to reach and to follow. Every button can be reached with Tab and pressed with Space; F6 goes from one part of the window to the next, Escape goes back to the files.";
+                    SettingRow {
+                        title: "Zoom";
+                        description: "Makes everything larger or smaller. Also Ctrl+mouse wheel, Ctrl+= and Ctrl+-; Ctrl+0 goes back to 100 %. Documents in the preview and the terminal zoom by themselves while the pointer is over them.";
+                        IconButton { icon: Icons.minus; tooltip: "Zoom out (Ctrl+-)"; enabled: Prefs.zoom > 50; clicked => { Bridge.command("zoom-out"); } }
+                        Text { width: 52px * Theme.grow; text: Prefs.zoom + " %"; color: Theme.text; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        IconButton { icon: Icons.plus; tooltip: "Zoom in (Ctrl+=)"; enabled: Prefs.zoom < Prefs.zoom-most; clicked => { Bridge.command("zoom-in"); } }
+                        if Space.page >= 270px * Theme.grow || Prefs.zoom != 100: TextButton { text: "100 %"; enabled: Prefs.zoom != 100; clicked => { Bridge.command("zoom-reset"); } }
+                    }
+                    SettingRow {
+                        title: "Ctrl+mouse wheel over files";
+                        description: "With Shift held as well, it always changes the icon size.";
+                        Segmented {
+                            name: "Ctrl+mouse wheel over files";
+                            options: ["Zooms Cairn", "Icon size"];
+                            selected: Prefs.wheel-icons ? 1 : 0;
+                            changed-to(i) => { Prefs.wheel-icons = i == 1; Bridge.setting-changed("wheel-icons"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "High contrast";
+                        description: "Black and white with strong lines. Light or dark follows the mode under Personalize.";
+                        Segmented {
+                            name: "High contrast";
+                            options: ["As the system", "On", "Off"];
+                            selected: Prefs.contrast;
+                            changed-to(i) => { Prefs.contrast = i; Bridge.setting-changed("contrast"); }
+                        }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Use the text size of the system";
+                        description: "The text size chosen in Windows (Settings → Accessibility → Text size) counts in Cairn too, on top of the size under Personalize.";
+                        checked <=> Prefs.system-text;
+                        toggled(v) => { Prefs.system-text = v; Bridge.setting-changed("system-text"); }
+                    }
+                    ToggleRow {
+                        title: "Bold text";
+                        checked <=> Prefs.bold-text;
+                        toggled(v) => { Prefs.bold-text = v; Bridge.setting-changed("bold-text"); }
+                    }
+                    ToggleRow {
+                        title: "Larger buttons and rows";
+                        description: "More room to click and touch, with the text as it is.";
+                        checked <=> Prefs.roomy;
+                        toggled(v) => { Prefs.roomy = v; Bridge.setting-changed("roomy"); }
+                    }
+                    ToggleRow {
+                        title: "Colours that everyone can tell apart";
+                        description: "Blue and orange in place of green and red, for good news, warnings and errors.";
+                        checked <=> Prefs.safe-colours;
+                        toggled(v) => { Prefs.safe-colours = v; Bridge.setting-changed("safe-colours"); }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Less movement";
+                        description: "Pages, windows and buttons change at once. When animations are switched off in the system, Cairn does the same by itself.";
+                        checked <=> Prefs.reduce-motion;
+                        toggled(v) => { Prefs.reduce-motion = v; Bridge.setting-changed("reduce-motion"); }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Open with a single click";
+                        description: "A click opens files and folders; hold Ctrl or Shift to select them.";
+                        checked <=> Prefs.single-click;
+                        toggled(v) => { Prefs.single-click = v; Bridge.setting-changed("single-click"); }
+                    }
+                    SettingRow {
+                        title: "Messages stay";
+                        description: "The messages that come up at the bottom of the window.";
+                        Segmented {
+                            name: "Messages stay";
+                            options: ["Some seconds", "Longer", "Until closed"];
+                            selected: Prefs.message-time;
+                            changed-to(i) => { Prefs.message-time = i; Bridge.setting-changed("message-time"); }
+                        }
+                    }
+                    HLine { }
+                    ToggleRow {
+                        title: "Read aloud what is selected";
+                        description: "Says the name, kind, size and date with the system's voice. Ctrl+Alt+R reads the selection once, or stops. Screen readers such as Narrator don't need this.";
+                        checked <=> Prefs.speak-selection;
+                        toggled(v) => { Prefs.speak-selection = v; Bridge.setting-changed("speak-selection"); }
                     }
                 }
                 if Prefs.section == 7: Page {
@@ -481,69 +657,82 @@ export component SettingsView inherits Rectangle {
                         title: "When Cairn opens";
                         description: "The window always opens fully on your screen.";
                         Segmented {
+                            name: "When Cairn opens";
                             options: ["Maximised", "As last time", "Window"];
                             selected: Prefs.window-start;
-                            y: (parent.height - self.height) / 2;
                             changed-to(i) => { Prefs.window-start = i; Bridge.setting-changed("window-start"); }
+                        }
+                    }
+                    HLine { }
+                    SettingRow {
+                        title: "Opening";
+                        description: "What you see while Cairn gets ready. Any key or click goes straight on.";
+                        Segmented {
+                            name: "Opening";
+                            options: ["Full", "Short", "None"];
+                            selected: Prefs.opening;
+                            changed-to(i) => { Prefs.opening = i; Bridge.setting-changed("opening"); }
                         }
                     }
                     HLine { }
                     SettingRow {
                         title: "Open with";
                         Segmented {
+                            name: "Open with";
                             options: ["Last tabs", "Home", "A folder"];
                             selected: Prefs.start-page;
-                            y: (parent.height - self.height) / 2;
                             changed-to(i) => { Prefs.start-page = i; Bridge.setting-changed("start-page"); }
                         }
                     }
                     if Prefs.start-page == 2: SettingRow {
                         title: "Start folder";
-                        LineEdit { width: 300px; text: Prefs.start-folder; placeholder-text: "Paste a folder path"; edited(t) => { Prefs.start-folder = t; Bridge.setting-changed("start-folder"); } }
+                        LineEdit { name: "Start folder"; width: 300px; text: Prefs.start-folder; placeholder-text: "Paste a folder path"; edited(t) => { Prefs.start-folder = t; Bridge.setting-changed("start-folder"); } }
                     }
                     HLine { }
                     SettingRow {
                         title: "Your name";
                         description: "Added to the greeting on Home.";
-                        LineEdit { width: 200px; text: Prefs.user-name; edited(t) => { Prefs.user-name = t; Bridge.setting-changed("user-name"); } }
+                        LineEdit { name: "Your name"; width: 200px; text: Prefs.user-name; edited(t) => { Prefs.user-name = t; Bridge.setting-changed("user-name"); } }
                     }
                     HLine { }
                     SettingRow {
                         title: "Sidebar side";
                         Segmented {
+                            name: "Sidebar side";
                             options: ["Left", "Right"];
                             selected: Prefs.sidebar-right ? 1 : 0;
-                            y: (parent.height - self.height) / 2;
                             changed-to(i) => { Prefs.sidebar-right = i == 1; Bridge.setting-changed("layout"); }
                         }
                     }
                     SettingRow { title: "Sidebar sections"; description: "Home and Settings always stay."; }
-                    ToggleRow { title: "Quick access"; checked: Prefs.side-quick; toggled(v) => { Prefs.side-quick = v; Bridge.setting-changed("layout"); } }
-                    ToggleRow { title: "Drives"; checked: Prefs.side-drives; toggled(v) => { Prefs.side-drives = v; Bridge.setting-changed("layout"); } }
-                    ToggleRow { title: "Workspaces"; checked: Prefs.side-workspaces; toggled(v) => { Prefs.side-workspaces = v; Bridge.setting-changed("layout"); } }
-                    ToggleRow { title: "Tools"; checked: Prefs.side-tools; toggled(v) => { Prefs.side-tools = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Quick access"; checked <=> Prefs.side-quick; toggled(v) => { Prefs.side-quick = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Drives"; checked <=> Prefs.side-drives; toggled(v) => { Prefs.side-drives = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Workspaces"; checked <=> Prefs.side-workspaces; toggled(v) => { Prefs.side-workspaces = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Tools"; checked <=> Prefs.side-tools; toggled(v) => { Prefs.side-tools = v; Bridge.setting-changed("layout"); } }
                     HLine { }
                     SettingRow { title: "Home sections"; }
-                    ToggleRow { title: "Quick access"; checked: Prefs.home-quick; toggled(v) => { Prefs.home-quick = v; Bridge.setting-changed("layout"); } }
-                    ToggleRow { title: "Drives"; checked: Prefs.home-drives; toggled(v) => { Prefs.home-drives = v; Bridge.setting-changed("layout"); } }
-                    ToggleRow { title: "Recent"; checked: Prefs.home-recent; toggled(v) => { Prefs.home-recent = v; Bridge.setting-changed("layout"); } }
-                    ToggleRow { title: "Workspaces"; checked: Prefs.home-workspaces; toggled(v) => { Prefs.home-workspaces = v; Bridge.setting-changed("layout"); } }
-                    ToggleRow { title: "Tips"; checked: Prefs.home-tips; toggled(v) => { Prefs.home-tips = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Quick access"; checked <=> Prefs.home-quick; toggled(v) => { Prefs.home-quick = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Drives"; checked <=> Prefs.home-drives; toggled(v) => { Prefs.home-drives = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Recent"; checked <=> Prefs.home-recent; toggled(v) => { Prefs.home-recent = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Workspaces"; checked <=> Prefs.home-workspaces; toggled(v) => { Prefs.home-workspaces = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Picture of the hour"; description: "The greeting in front of hills at dawn, by day, at dusk or by night."; checked <=> Prefs.home-scene; toggled(v) => { Prefs.home-scene = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Continue"; description: "The files you had open last, with their pictures."; checked <=> Prefs.home-continue; toggled(v) => { Prefs.home-continue = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Tips"; checked <=> Prefs.home-tips; toggled(v) => { Prefs.home-tips = v; Bridge.setting-changed("layout"); } }
                     HLine { }
-                    ToggleRow { title: "Status bar"; checked: Prefs.show-statusbar; toggled(v) => { Prefs.show-statusbar = v; Bridge.setting-changed("layout"); } }
+                    ToggleRow { title: "Status bar"; checked <=> Prefs.show-statusbar; toggled(v) => { Prefs.show-statusbar = v; Bridge.setting-changed("layout"); } }
                     HLine { }
                     SettingRow {
                         title: "Command bar buttons";
                         description: "Choose which groups appear on the command bar.";
                     }
-                    ToggleRow { title: "Button labels"; checked: Prefs.toolbar-labels; toggled(v) => { Prefs.toolbar-labels = v; Bridge.setting-changed("toolbar-labels"); } }
-                    ToggleRow { title: "New folder / file"; checked: Prefs.tb-new; toggled(v) => { Prefs.tb-new = v; Bridge.setting-changed("toolbar"); } }
-                    ToggleRow { title: "Cut, copy and paste"; checked: Prefs.tb-clipboard; toggled(v) => { Prefs.tb-clipboard = v; Bridge.setting-changed("toolbar"); } }
-                    ToggleRow { title: "Rename"; checked: Prefs.tb-rename; toggled(v) => { Prefs.tb-rename = v; Bridge.setting-changed("toolbar"); } }
-                    ToggleRow { title: "Delete"; checked: Prefs.tb-delete; toggled(v) => { Prefs.tb-delete = v; Bridge.setting-changed("toolbar"); } }
-                    ToggleRow { title: "View and sort"; checked: Prefs.tb-view; toggled(v) => { Prefs.tb-view = v; Bridge.setting-changed("toolbar"); } }
-                    ToggleRow { title: "Terminal"; checked: Prefs.tb-terminal; toggled(v) => { Prefs.tb-terminal = v; Bridge.setting-changed("toolbar"); } }
-                    ToggleRow { title: "Split view and preview"; checked: Prefs.tb-split; toggled(v) => { Prefs.tb-split = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Button labels"; checked <=> Prefs.toolbar-labels; toggled(v) => { Prefs.toolbar-labels = v; Bridge.setting-changed("toolbar-labels"); } }
+                    ToggleRow { title: "New folder / file"; checked <=> Prefs.tb-new; toggled(v) => { Prefs.tb-new = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Cut, copy and paste"; checked <=> Prefs.tb-clipboard; toggled(v) => { Prefs.tb-clipboard = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Rename"; checked <=> Prefs.tb-rename; toggled(v) => { Prefs.tb-rename = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Delete"; checked <=> Prefs.tb-delete; toggled(v) => { Prefs.tb-delete = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "View and sort"; checked <=> Prefs.tb-view; toggled(v) => { Prefs.tb-view = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Terminal"; checked <=> Prefs.tb-terminal; toggled(v) => { Prefs.tb-terminal = v; Bridge.setting-changed("toolbar"); } }
+                    ToggleRow { title: "Split view and preview"; checked <=> Prefs.tb-split; toggled(v) => { Prefs.tb-split = v; Bridge.setting-changed("toolbar"); } }
                 }
                 if Prefs.section == 1: Page {
                     title: "Behaviour";
@@ -551,47 +740,47 @@ export component SettingsView inherits Rectangle {
                     ToggleRow {
                         title: "Show hidden files";
                         description: "Hidden files are shown dimmed. Shortcut: Ctrl+H.";
-                        checked: Prefs.show-hidden;
+                        checked <=> Prefs.show-hidden;
                         toggled(v) => { Prefs.show-hidden = v; Bridge.setting-changed("show-hidden"); }
                     }
                     HLine { }
                     ToggleRow {
                         title: "Show file extensions";
-                        checked: Prefs.show-extensions;
+                        checked <=> Prefs.show-extensions;
                         toggled(v) => { Prefs.show-extensions = v; Bridge.setting-changed("show-extensions"); }
                     }
                     HLine { }
                     ToggleRow {
                         title: "List folders before files";
-                        checked: Prefs.folders-first;
+                        checked <=> Prefs.folders-first;
                         toggled(v) => { Prefs.folders-first = v; Bridge.setting-changed("folders-first"); }
                     }
                     HLine { }
                     ToggleRow {
                         title: "Show folder sizes automatically";
                         description: "Measures subfolders in the background at low priority on local drives. Network and USB drives are measured only on request (right-click → Calculate size).";
-                        checked: Prefs.auto-folder-sizes;
+                        checked <=> Prefs.auto-folder-sizes;
                         toggled(v) => { Prefs.auto-folder-sizes = v; Bridge.setting-changed("auto-folder-sizes"); }
                     }
                     HLine { }
                     ToggleRow {
                         title: "Filter box looks in subfolders";
                         description: "Typing in the filter box of a folder also finds matches in all folders inside it. The button in the box switches this too.";
-                        checked: Prefs.deep-filter;
+                        checked <=> Prefs.deep-filter;
                         toggled(v) => { Prefs.deep-filter = v; Bridge.setting-changed("deep-filter"); }
                     }
                     HLine { }
                     ToggleRow {
                         title: "Git status";
                         description: "In folders of a Git repository, marks changed (M) and new (N) files and shows the branch in the status bar. Cairn only reads the repository; it never runs Git.";
-                        checked: Prefs.git-status;
+                        checked <=> Prefs.git-status;
                         toggled(v) => { Prefs.git-status = v; Bridge.setting-changed("git-status"); }
                     }
                     HLine { }
                     ToggleRow {
                         title: "Ask before moving items to the Recycle Bin";
                         description: "Permanent deletion (Shift+Delete) always asks, because it cannot be undone.";
-                        checked: Prefs.confirm-recycle;
+                        checked <=> Prefs.confirm-recycle;
                         toggled(v) => { Prefs.confirm-recycle = v; Bridge.setting-changed("confirm-recycle"); }
                     }
                     HLine { }
@@ -599,9 +788,10 @@ export component SettingsView inherits Rectangle {
                         title: "When a file already exists";
                         description: "Replacing always sends the existing file to the Recycle Bin first.";
                         ComboBox {
+                            name: "When a file already exists";
                             width: 200px;
                             model: ["Ask me", "Keep both", "Skip"];
-                            current-index: Prefs.conflict-policy;
+                            current-index <=> Prefs.conflict-policy;
                             selected => { Prefs.conflict-policy = self.current-index; Bridge.setting-changed("conflict-policy"); }
                         }
                     }
@@ -609,9 +799,9 @@ export component SettingsView inherits Rectangle {
                     SettingRow {
                         title: "Default view for new tabs";
                         Segmented {
-                            options: ["Details", "List", "Grid"];
+                            name: "Default view for new tabs";
+                            options: ["Details", "List", "Grid", "Columns"];
                             selected: Prefs.default-view;
-                            y: (parent.height - self.height) / 2;
                             changed-to(i) => { Prefs.default-view = i; Bridge.setting-changed("default-view"); }
                         }
                     }
@@ -619,7 +809,7 @@ export component SettingsView inherits Rectangle {
                     ToggleRow {
                         title: "Use GPU acceleration";
                         description: "Smoother scrolling on very large or high-refresh screens, but the graphics driver adds roughly 100–150 MB of memory. Takes effect the next time Cairn starts.";
-                        checked: Prefs.gpu-rendering;
+                        checked <=> Prefs.gpu-rendering;
                         toggled(v) => { Prefs.gpu-rendering = v; Bridge.setting-changed("gpu-rendering"); }
                     }
                 }
@@ -633,14 +823,21 @@ export component SettingsView inherits Rectangle {
                             text: "Add folder…";
                             has-icon: true;
                             icon: Icons.plus;
-                            y: (parent.height - self.height) / 2;
                             clicked => { Bridge.index-add(); }
                         }
+                        if Space.page >= 330px * Theme.grow: TextButton {
+                            text: "Rebuild index";
+                            primary: true;
+                            enabled: Prefs.index-roots.length > 0;
+                            clicked => { Bridge.index-rebuild(); }
+                        }
+                    }
+                    if Space.page < 330px * Theme.grow: HorizontalLayout {
+                        alignment: start;
                         TextButton {
                             text: "Rebuild index";
                             primary: true;
                             enabled: Prefs.index-roots.length > 0;
-                            y: (parent.height - self.height) / 2;
                             clicked => { Bridge.index-rebuild(); }
                         }
                     }
@@ -649,14 +846,13 @@ export component SettingsView inherits Rectangle {
                         description: "Lists every file and folder of the drive you have open, with sizes and dates. This takes a few minutes the first time and needs no administrator approval. Progress is shown under Operations.";
                         TextButton {
                             text: "Index whole drive…";
-                            y: (parent.height - self.height) / 2;
                             clicked => { Bridge.index-drive(); }
                         }
                     }
                     ToggleRow {
                         title: "Keep the index up to date";
                         description: "New, changed, renamed and deleted files appear within seconds, including what changed while Cairn was closed (on NTFS drives).";
-                        checked: Prefs.index-live;
+                        checked <=> Prefs.index-live;
                         toggled(v) => { Prefs.index-live = v; Bridge.setting-changed("index-live"); }
                     }
                     Card {
@@ -671,7 +867,7 @@ export component SettingsView inherits Rectangle {
                                 }
                             }
                             for r[i] in Prefs.index-roots: HorizontalLayout {
-                                height: 36px;
+                                height: 36px * Theme.grow;
                                 padding-left: 10px;
                                 spacing: 10px;
                                 Glyph { source: Icons.folder; y: (parent.height - self.height) / 2; tint: Theme.category-color(0); }
@@ -692,10 +888,11 @@ export component SettingsView inherits Rectangle {
                         title: "Search worker threads";
                         description: "More threads search faster on SSDs but use more CPU. 2 is a good default for laptops.";
                         SpinBox {
+                            name: "Search worker threads";
                             width: 120px;
                             minimum: 1;
                             maximum: 8;
-                            value: Prefs.search-threads;
+                            value <=> Prefs.search-threads;
                             edited(v) => { Prefs.search-threads = v; Bridge.setting-changed("search-threads"); }
                         }
                     }
@@ -704,10 +901,11 @@ export component SettingsView inherits Rectangle {
                         title: "Content search size limit (MB)";
                         description: "Files larger than this are skipped when searching inside files.";
                         SpinBox {
+                            name: "Content search size limit (MB)";
                             width: 120px;
                             minimum: 1;
                             maximum: 2048;
-                            value: Prefs.content-limit-mb;
+                            value <=> Prefs.content-limit-mb;
                             edited(v) => { Prefs.content-limit-mb = v; Bridge.setting-changed("content-limit-mb"); }
                         }
                     }
@@ -726,16 +924,17 @@ export component SettingsView inherits Rectangle {
                         title: "Add your own";
                         description: "Any console program, for example  ssh me@server  or  C:\\tools\\myshell.exe";
                         new-name := LineEdit { width: 120px; placeholder-text: "Name"; }
-                        new-cmd := LineEdit { width: 220px; placeholder-text: "Command"; accepted(t) => { Bridge.add-shell(new-name.text, t); } }
-                        TextButton { text: "Add"; y: (parent.height - self.height) / 2; clicked => { Bridge.add-shell(new-name.text, new-cmd.text); new-name.text = ""; new-cmd.text = ""; } }
+                        new-cmd := LineEdit { width: clamp(Space.page - 120px - 110px * Theme.grow, 80px, 220px); placeholder-text: "Command"; accepted(t) => { Bridge.add-shell(new-name.text, t); } }
+                        TextButton { text: "Add"; clicked => { Bridge.add-shell(new-name.text, new-cmd.text); new-name.text = ""; new-cmd.text = ""; } }
                     }
                     HLine { }
                     SettingRow {
                         title: "Colours";
                         ComboBox {
+                            name: "Colours";
                             width: 220px;
                             model: Prefs.term-schemes;
-                            current-index: Prefs.term-scheme;
+                            current-index <=> Prefs.term-scheme;
                             selected => { Prefs.term-scheme = self.current-index; Bridge.setting-changed("terminal-colours"); }
                         }
                     }
@@ -743,6 +942,7 @@ export component SettingsView inherits Rectangle {
                     SettingRow {
                         title: "Font";
                         FontBox {
+                            name: "Font";
                             fonts: Prefs.mono-fonts;
                             current-value: Prefs.terminal-font == "" ? "System default" : Prefs.terminal-font;
                             selected(v) => { Prefs.terminal-font = v == "System default" ? "" : v; Bridge.setting-changed("terminal-font"); }
@@ -753,10 +953,11 @@ export component SettingsView inherits Rectangle {
                         title: "Text size";
                         description: "Also Ctrl+mouse wheel over the terminal.";
                         Slider {
+                            name: "Text size";
                             width: 200px;
                             minimum: 8;
                             maximum: 28;
-                            value: Prefs.terminal-font-size;
+                            value <=> Prefs.terminal-font-size;
                             changed(v) => { Prefs.terminal-font-size = round(v * 2) / 2; }
                             released(v) => { Bridge.setting-changed("terminal-font-size"); }
                         }
@@ -764,11 +965,12 @@ export component SettingsView inherits Rectangle {
                     HLine { }
                     SettingRow {
                         title: "Separate terminal window";
-                        description: "The program \"Open terminal window here\" starts.";
+                        description: "The program that \"Open terminal in its own window\" starts.";
                         ComboBox {
+                            name: "Separate terminal window";
                             width: 220px;
                             model: ["Windows Terminal", "PowerShell", "Command Prompt", "Custom command"];
-                            current-index: Prefs.terminal;
+                            current-index <=> Prefs.terminal;
                             selected => { Prefs.terminal = self.current-index; Bridge.setting-changed("terminal"); }
                         }
                     }
@@ -776,6 +978,7 @@ export component SettingsView inherits Rectangle {
                         title: "Custom command";
                         description: "Use {path} where the folder should go, e.g.  wezterm start --cwd {path}";
                         LineEdit {
+                            name: "Custom command";
                             width: 320px;
                             text: Prefs.terminal-custom;
                             edited(t) => { Prefs.terminal-custom = t; Bridge.setting-changed("terminal-custom"); }
@@ -787,7 +990,7 @@ export component SettingsView inherits Rectangle {
                     subtitle: "The preview pane (Alt+P) shows documents as pages, workbooks as sheets, pictures, text, archives and more. Find in a file with Ctrl+Alt+F, go to a page with Ctrl+G, zoom with Ctrl+mouse wheel.";
                     ToggleRow {
                         title: "Enable previews";
-                        checked: Prefs.previews-enabled;
+                        checked <=> Prefs.previews-enabled;
                         toggled(v) => { Prefs.previews-enabled = v; Bridge.setting-changed("previews-enabled"); }
                     }
                     HLine { }
@@ -795,10 +998,11 @@ export component SettingsView inherits Rectangle {
                         title: "Text preview limit (MB)";
                         description: "Text, code and logs up to this size are previewed in full. Lines are read from disk as you scroll, so even 200 MB files use little memory.";
                         SpinBox {
+                            name: "Text preview limit (MB)";
                             width: 120px;
                             minimum: 1;
                             maximum: 1024;
-                            value: Prefs.preview-limit-mb;
+                            value <=> Prefs.preview-limit-mb;
                             edited(v) => { Prefs.preview-limit-mb = v; Bridge.setting-changed("preview-limit-mb"); }
                         }
                     }
@@ -811,8 +1015,8 @@ export component SettingsView inherits Rectangle {
                         Image { source: Icons.cairn; width: 56px; height: 56px; }
                         VerticalLayout {
                             alignment: center;
-                            Text { text: "Cairn " + Prefs.version; color: Theme.text; font-size: Theme.font-title; font-weight: 600; }
-                            Text { text: "Find your way through your files."; color: Theme.text-muted; }
+                            Text { text: "Cairn " + Prefs.version; color: Theme.text; font-size: Theme.font-title; font-weight: 600; overflow: elide; }
+                            Text { text: "Find your way through your files."; color: Theme.text-muted; wrap: word-wrap; }
                         }
                     }
                     Rectangle { height: 12px; }
@@ -821,7 +1025,6 @@ export component SettingsView inherits Rectangle {
                         description: Prefs.data-dir;
                         TextButton {
                             text: "Open";
-                            y: (parent.height - self.height) / 2;
                             clicked => { Bridge.open-data-dir(); }
                         }
                     }
@@ -835,7 +1038,7 @@ export component SettingsView inherits Rectangle {
                     Rectangle { height: 8px; }
                     HorizontalLayout {
                         alignment: start;
-                        AboutSlint { width: 320px; height: 180px; }
+                        AboutSlint { width: min(320px, Space.page); height: 180px; }
                     }
                 }
             }

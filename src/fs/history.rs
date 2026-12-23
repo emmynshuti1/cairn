@@ -184,6 +184,7 @@ pub fn run_direct(plan: &UndoPlan) -> Vec<String> {
         if let Some(parent) = original.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        super::watcher::let_go(current);
         if let Err(e) = std::fs::rename(current, original) {
             problems.push(format!("Couldn't move \"{}\" back: {}", display_name(current), super::listing::short_error(&e)));
         }

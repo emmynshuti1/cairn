@@ -62,11 +62,12 @@ fn run(db: &Path, stop: &AtomicBool, sink: &dyn Fn(Event)) {
             match catch_up(db, &volume, stop) {
                 Ok(n) => updated |= n,
                 Err(Lost) => {
-                    for r in journal.iter().filter(|r| volume_of(r).as_ref() == Some(&volume)) {
-                        sink(Event::Rebuilding(r.clone()));
-                        let _ = index::rebuild(db, r, stop, &|_| {});
-                        sink(Event::Rebuilt);
-                    }
+                    let here: Vec<PathBuf> = journal.iter().filter(|r| volume_of(r).as_ref() == Some(&volume)).cloned().collect();
+                    let Some((_, id, next)) = here.first().and_then(|r| position(r)) else { continue };
+                    sink(Event::Rebuilding(here[0].clone()));
+                    let reaches = |i: u64, n: i64| i == id && oldest(&here[0]).is_some_and(|o| n >= o);
+                    let _ = index::mend(db, &volume, &here, (id, next), &reaches, stop);
+                    sink(Event::Rebuilt);
                 }
             }
         }
@@ -104,12 +105,17 @@ pub fn position(_path: &Path) -> Option<(String, u64, i64)> {
 }
 
 #[cfg(not(windows))]
+pub fn oldest(_path: &Path) -> Option<i64> {
+    None
+}
+
+#[cfg(not(windows))]
 fn catch_up(_db: &Path, _volume: &str, _stop: &AtomicBool) -> Result<bool, Lost> {
     Ok(false)
 }
 
 #[cfg(windows)]
-pub use win::position;
+pub use win::{oldest, position};
 #[cfg(windows)]
 use win::catch_up;
 
@@ -120,7 +126,7 @@ mod win {
     use crate::fs::paths::wide_str;
     use crate::search::index::{Change, Item};
     use rusqlite::{params, OptionalExtension};
-    use std::collections::HashMap;
+    use std::collections::HashSet;
     use std::time::UNIX_EPOCH;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -130,6 +136,9 @@ mod win {
     };
     use windows::Win32::System::Ioctl::{FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, READ_USN_JOURNAL_DATA_V1, USN_JOURNAL_DATA_V0};
     use windows::Win32::System::IO::DeviceIoControl;
+
+    /// How many changed items are looked up and saved at once.
+    const PORTION: usize = if cfg!(test) { 1 } else { 20_000 };
 
     struct Handle(HANDLE);
     impl Drop for Handle {
@@ -158,6 +167,11 @@ mod win {
         let volume = volume_of(path)?;
         let j = query(&open_root(&volume)?)?;
         Some((volume, j.UsnJournalID, j.NextUsn))
+    }
+
+    /// The first entry the journal of that drive still has.
+    pub fn oldest(path: &Path) -> Option<i64> {
+        Some(query(&open_root(&volume_of(path)?)?)?.FirstUsn)
     }
 
     /// The present path and data of a file number; None if it is gone, Err if
@@ -205,59 +219,60 @@ mod win {
         if next >= j.NextUsn {
             return Ok(false);
         }
-        // One entry per file however often it changed.
-        let mut changed: Vec<u64> = Vec::new();
-        let mut seen: HashMap<u64, ()> = HashMap::new();
-        let mut buf = vec![0u64; 16 * 1024];
-        while next < j.NextUsn && !stop.load(Ordering::Relaxed) {
-            let ask = READ_USN_JOURNAL_DATA_V1 { StartUsn: next, ReasonMask: u32::MAX, ReturnOnlyOnClose: 0, Timeout: 0, BytesToWaitFor: 0, UsnJournalID: j.UsnJournalID, MinMajorVersion: 2, MaxMajorVersion: 2 };
-            let mut got = 0u32;
-            let size = buf.len() * 8;
-            let r = unsafe { DeviceIoControl(root.0, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, Some(&ask as *const _ as *const _), size_of::<READ_USN_JOURNAL_DATA_V1>() as u32, Some(buf.as_mut_ptr() as *mut _), size as u32, Some(&mut got), None) };
-            if r.is_err() {
-                return Err(Lost); // the place was overwritten meanwhile
-            }
-            let b = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, got as usize) };
-            if b.len() < 8 {
-                break;
-            }
-            let after = i64::from_le_bytes(b[..8].try_into().unwrap());
-            for num in numbers(&b[8..]) {
-                if seen.insert(num, ()).is_none() {
-                    changed.push(num);
-                }
-            }
-            if after <= next {
-                break;
-            }
-            next = after;
-            if changed.len() > 300_000 {
-                return Err(Lost); // building it again is quicker
-            }
-        }
-        // Folders first, so that new files find theirs.
-        let mut changes: Vec<Change> = changed
-            .into_iter()
-            .filter_map(|num| match resolve(&root, num) {
-                Ok(Some((path, item))) => Some(Change::Here { path, item }),
-                Ok(None) => Some(Change::Gone(num)),
-                Err(()) => None,
-            })
-            .collect();
-        changes.sort_by_key(|c| match c {
-            Change::Gone(_) => 0,
-            Change::Here { path, item } if item.is_dir => path.components().count(),
-            Change::Here { .. } => usize::MAX,
-        });
         let own = [db.to_path_buf(), db.with_extension("db-wal"), db.with_extension("db-shm"), db.with_extension("db-journal")];
-        changes.retain(|c| !matches!(c, Change::Here { path, .. } if own.contains(path)));
-        for part in changes.chunks(20_000) {
-            if index::apply(&mut conn, part).is_err() {
-                return Ok(false); // tried again next time
+        let mut any = false;
+        let mut buf = vec![0u64; 16 * 1024];
+        // In portions, each saved with how far it goes: after days without
+        // Cairn there is much to do, and it may be closed at any moment.
+        let mut more = true;
+        while more && next < j.NextUsn && !stop.load(Ordering::Relaxed) {
+            // One entry per file however often it changed.
+            let mut changed: Vec<u64> = Vec::new();
+            let mut seen: HashSet<u64> = HashSet::new();
+            while next < j.NextUsn && changed.len() < PORTION && !stop.load(Ordering::Relaxed) {
+                let ask = READ_USN_JOURNAL_DATA_V1 { StartUsn: next, ReasonMask: u32::MAX, ReturnOnlyOnClose: 0, Timeout: 0, BytesToWaitFor: 0, UsnJournalID: j.UsnJournalID, MinMajorVersion: 2, MaxMajorVersion: 2 };
+                let mut got = 0u32;
+                let size = buf.len() * 8;
+                let r = unsafe { DeviceIoControl(root.0, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, Some(&ask as *const _ as *const _), size_of::<READ_USN_JOURNAL_DATA_V1>() as u32, Some(buf.as_mut_ptr() as *mut _), size as u32, Some(&mut got), None) };
+                if r.is_err() {
+                    return Err(Lost); // the place was overwritten meanwhile
+                }
+                let b = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, got as usize) };
+                let after = if b.len() < 8 { next } else { i64::from_le_bytes(b[..8].try_into().unwrap()) };
+                if after <= next {
+                    more = false; // nothing to be had just now
+                    break;
+                }
+                for num in numbers(&b[8..]) {
+                    if seen.insert(num) {
+                        changed.push(num);
+                    }
+                }
+                next = after;
             }
+            // Folders first, so that new files find theirs. A folder that
+            // comes in a later portion brings everything in it along.
+            let mut changes: Vec<Change> = changed
+                .into_iter()
+                .filter_map(|num| match resolve(&root, num) {
+                    Ok(Some((path, item))) => Some(Change::Here { path, item }),
+                    Ok(None) => Some(Change::Gone(num)),
+                    Err(()) => None,
+                })
+                .collect();
+            changes.sort_by_key(|c| match c {
+                Change::Gone(_) => 0,
+                Change::Here { path, item } if item.is_dir => path.components().count(),
+                Change::Here { .. } => usize::MAX,
+            });
+            changes.retain(|c| !matches!(c, Change::Here { path, .. } if own.contains(path)));
+            if !changes.is_empty() && index::apply(&mut conn, &changes).is_err() {
+                return Ok(any); // tried again next time
+            }
+            any |= !changes.is_empty();
+            let _ = conn.execute("UPDATE journal SET next = ?1 WHERE volume = ?2 AND id = ?3", params![next, volume, id]);
         }
-        let _ = conn.execute("UPDATE journal SET next = ?1 WHERE volume = ?2 AND id = ?3", params![next, volume, id]);
-        Ok(!changes.is_empty())
+        Ok(any)
     }
 
     /// File numbers in a buffer of USN_RECORD_V2 entries.
@@ -327,6 +342,15 @@ mod win {
             // A journal that was started over can't be continued.
             index::open(&db).unwrap().execute("UPDATE journal SET id = id + 1", []).unwrap();
             assert!(catch_up(&db, &volume, &no).is_err());
+            // Nor one that has forgotten the place. Built again, it goes on
+            // from now, not from there.
+            let set = |next: i64| index::open(&db).unwrap().execute("UPDATE journal SET id = id - 1, next = ?1", params![next]).unwrap();
+            if oldest(&root).unwrap() > 0 {
+                set(oldest(&root).unwrap() - 1);
+                assert!(catch_up(&db, &volume, &no).is_err());
+                index::rebuild(&db, &root, &no, &|_| {}).unwrap();
+                assert!(catch_up(&db, &volume, &no).is_ok());
+            }
             std::fs::remove_dir_all(&base).unwrap();
         }
     }

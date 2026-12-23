@@ -1,0 +1,111 @@
+// The picture at the top of Home: hills and a cairn under the sky of the
+// hour. It comes alive once when it is shown and then stands still, so that
+// Cairn needs no processor time while nobody touches it.
+
+import { Theme } from "theme.slint";
+import { Motion } from "motion.slint";
+
+component Stone inherits Rectangle {
+    in property <float> fall;            // 0 above, 1 in place
+    in property <length> rest;
+    y: root.rest - (1 - root.fall) * 90px;
+    opacity: min(1, root.fall * 3);
+    border-radius: self.height / 2;
+}
+
+// The four stones of the logo, falling into place one after the other.
+export component StackingCairn inherits Rectangle {
+    in property <length> size: 96px;
+    in property <duration> after: 0ms;
+    in property <bool> still;
+    width: size;
+    height: size;
+    property <length> u: size / 64;
+    property <bool> go: still;
+    init => { self.go = true; }
+    property <float> a: go ? 1 : 0;
+    property <float> b: go ? 1 : 0;
+    property <float> c: go ? 1 : 0;
+    property <float> d: go ? 1 : 0;
+    animate a { duration: Motion.on ? 380ms : 0ms; delay: Motion.on ? root.after : 0ms; easing: ease-out-bounce; }
+    animate b { duration: Motion.on ? 380ms : 0ms; delay: Motion.on ? root.after + 130ms : 0ms; easing: ease-out-bounce; }
+    animate c { duration: Motion.on ? 380ms : 0ms; delay: Motion.on ? root.after + 260ms : 0ms; easing: ease-out-bounce; }
+    animate d { duration: Motion.on ? 420ms : 0ms; delay: Motion.on ? root.after + 390ms : 0ms; easing: ease-out-bounce; }
+    Stone { fall: root.a; x: 15 * root.u; rest: 44 * root.u; width: 36 * root.u; height: 13 * root.u; background: #147A6E; }
+    Stone { fall: root.b; x: 19 * root.u; rest: 30 * root.u; width: 27 * root.u; height: 12 * root.u; background: #1FA393; }
+    Stone { fall: root.c; x: 23 * root.u; rest: 17 * root.u; width: 18 * root.u; height: 11 * root.u; background: #43C2B2; }
+    Stone { fall: root.d; x: 27 * root.u; rest: 7 * root.u; width: 10 * root.u; height: 8 * root.u; background: #8FE0D5; }
+}
+
+export component Scenery inherits Rectangle {
+    // 0 night, 1 dawn, 2 day, 3 dusk
+    in property <int> hour: 2;
+    clip: true;
+    border-radius: Theme.radius-large;
+    property <bool> go: false;
+    init => { self.go = true; }
+    property <float> rise: go || !Motion.on ? 1 : 0;
+    animate rise { duration: Motion.on ? 1100ms : 0ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    background: hour == 0 ? @linear-gradient(180deg, #0B1530 0%, #1B2B52 60%, #2C3E66 100%)
+        : hour == 1 ? @linear-gradient(180deg, #35507F 0%, #C9818B 58%, #F5BE8A 100%)
+        : hour == 2 ? @linear-gradient(180deg, #2E7FB8 0%, #6DB4DA 58%, #BFE3EE 100%)
+        : @linear-gradient(180deg, #2A2B5E 0%, #A24E7A 55%, #EE9560 100%);
+    // Stars
+    for s[i] in hour == 0 ? [{ x: 0.07, y: 0.2, r: 2.2 }, { x: 0.16, y: 0.42, r: 1.6 }, { x: 0.29, y: 0.14, r: 1.8 }, { x: 0.38, y: 0.36, r: 1.4 }, { x: 0.47, y: 0.18, r: 2.4 }, { x: 0.56, y: 0.33, r: 1.5 }, { x: 0.64, y: 0.12, r: 1.8 }, { x: 0.88, y: 0.38, r: 1.6 }, { x: 0.95, y: 0.16, r: 2.0 }, { x: 0.22, y: 0.27, r: 1.3 }] : []: Rectangle {
+        x: root.width * s.x;
+        y: root.height * s.y;
+        width: s.r * 1px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: white;
+        opacity: clamp(root.rise * 3 - i * 0.2, 0, 0.9);
+    }
+    // Sun or moon
+    Rectangle {
+        width: hour == 0 ? 34px : 46px;
+        height: self.width;
+        x: root.width * (hour == 1 ? 0.72 : hour == 3 ? 0.68 : 0.76);
+        y: root.height * (hour == 1 || hour == 3 ? 0.36 : 0.16) + (1 - root.rise) * 60px;
+        border-radius: self.width / 2;
+        background: hour == 0 ? #EEF2FA : hour == 2 ? #FFF3C4 : #FFDF9E;
+        opacity: 0.35 + 0.65 * root.rise;
+        if root.hour == 0: Rectangle { x: 10px; y: -5px; width: 32px; height: 32px; border-radius: 16px; background: #182749; }
+    }
+    // Hills, the near ones rising a little later
+    Path {
+        y: (1 - root.rise) * 46px;
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000 * root.height / max(1px, root.width);
+        viewbox-y: 200 - 1000 * root.height / max(1px, root.width);
+        fill: hour == 0 ? #1E2F55 : hour == 1 ? #8E6C8C : hour == 2 ? #4E93A8 : #6D4676;
+        commands: "M0 200 L0 128 C90 96 150 92 240 118 C330 144 390 90 500 84 C610 78 660 132 760 124 C850 116 910 82 1000 104 L1000 200 Z";
+    }
+    Path {
+        y: (1 - root.rise) * 80px;
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000 * root.height / max(1px, root.width);
+        viewbox-y: 200 - 1000 * root.height / max(1px, root.width);
+        fill: hour == 0 ? #13233F : hour == 1 ? #5C5068 : hour == 2 ? #2F7476 : #44345C;
+        commands: "M0 200 L0 160 C120 128 210 150 330 158 C450 166 540 126 660 130 C780 134 840 168 1000 140 L1000 200 Z";
+    }
+    Path {
+        y: (1 - root.rise) * 110px;
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000 * root.height / max(1px, root.width);
+        viewbox-y: 200 - 1000 * root.height / max(1px, root.width);
+        fill: hour == 0 ? #0C1A2E : hour == 1 ? #37404C : hour == 2 ? #1C5350 : #29283F;
+        commands: "M0 200 L0 186 C180 160 300 178 460 180 C620 182 720 156 860 160 C930 162 970 170 1000 176 L1000 200 Z";
+    }
+    StackingCairn {
+        size: min(84px, root.height * 0.56);
+        x: root.width * 0.865 - self.width / 2;
+        y: root.height * 0.815 - self.height * 0.89;
+        after: 420ms;
+    }
+}

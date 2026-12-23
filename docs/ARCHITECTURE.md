@@ -39,6 +39,8 @@ src/
     preview.rs         preview pane: workers, page layout and cache, find, go to, zoom
     theme.rs           colour themes, accents, terminal schemes
     personalize.rs     loading and saving the look, startup and shortcut options
+    zoom.rs            zoom of the whole window: scale factor, steps, whose the wheel is
+    access.rs          accessibility settings, reading aloud, F6 through the window
     window.rs          window placement, full screen, second start
     places.rs          Recycle Bin view, lasso, drag-out, folder sizes
     lists.rs           looks of lists: columns, sorting, groups, value filters, subfolder filter, tags
@@ -49,7 +51,9 @@ src/
     compare.rs         comparing and updating two folders
     terminal.rs        built-in terminal panel (lazy line model over the VT screen)
     selftest.rs        end-to-end self-test (`--self-test`)
+    walk.rs            `--walk`, only with the `walk` feature: presses every control and reports
     commands.rs        command registry, default shortcuts, chord parsing
+  dry.rs               for `--walk`: what would reach outside Cairn is noted, not done
   fs/                  filesystem engine (no Slint types)
     entry.rs           Entry, FileKind classification
     listing.rs         background directory loader with request ids
@@ -107,12 +111,19 @@ src/
     hotkey.rs          Start menu shortcut key and Win+E (Windows)
     instance.rs        one window: named pipe / Unix socket
     office.rs          Office automation through a hidden, read-only instance (Windows)
+    protection.rs      Controlled folder access: is it on, does it block a folder, its settings page
+    speech.rs          reading aloud: Windows voices / say / Speech Dispatcher
     fileinfo.rs        attributes, dates, size on disk, marks of downloads, who uses a file
     trash.rs           FreeDesktop Trash, ~/.Trash (Unix)
   db.rs                SQLite schema, migrations, settings/bookmarks/recent/workspaces
   util.rs              formatting (sizes, dates, durations), small helpers
 ui/
   app.slint            AppWindow: layout, global key handling, overlays
+  workspace.slint      the panes side by side: sizes, dividers, scrolling
+  motion.slint         every duration and curve, Tab stops, replays; off with one switch
+  splash.slint, scenery.slint  the opening; the picture of the hour on Home
+  controls.slint       check boxes, drop-downs, number and text fields in the theme's look
+  columns.slint        the side lists of the column view
   theme.slint          Theme global (dark/light tokens, accent, density)
   icons.slint          Icons global referencing ui/icons/*.svg
   widgets.slint        Cairn buttons, chips, inputs, menus, progress bars
@@ -182,10 +193,31 @@ Location: `%APPDATA%\Cairn\cairn.db`; portable mode (a `cairn.portable` file nex
 6. **Long paths** are converted to `\\?\` form for Win32 file APIs.
 7. **System folders** (`$Recycle.Bin`, `System Volume Information`) are skipped by scanners and search.
 
+8. **Ransomware protection is respected.** After a failure, `fs::blocked` finds out whether Controlled folder access is the reason (Windows answers "not found" or "access denied" otherwise). Cairn explains it and opens the settings page; it never changes the setting or works around it.
+9. **Folders are let go before they change.** A watched folder is held by a handle, which keeps every folder around it from being moved or deleted. `fs::watcher::let_go` ends the watching first; `App::watch_again` resumes it, follows renamed folders and goes up from deleted ones.
+
+### Layout
+
+`ui/workspace.slint` gives every pane its size; a pane never asks for more than it gets, so nothing can be pushed out of the window. Below a usable minimum (320 for a file pane, 250 for the preview) the strip of panes scrolls instead, and `LayoutData.push-strip` sends sideways wheel movement to it before lists use it. `ui/controls.slint` holds Cairn's own inputs under the names of Slint's standard widgets. Sizes that depend on text are multiplied by `Theme.grow`, in Rust by `App::grow`.
+
+The column view (`src/app/columns.rs`) keeps the pane's own list as the middle column and only reads the folders around it. Thumbnails (`src/preview/thumb.rs`) use the document engine of the previews.
+
+### Zoom
+
+`src/app/zoom.rs` zooms by giving the window another scale factor, so text and lines stay sharp and every layout simply sees a smaller window. The system sets its own factor when the window is made or moves to another screen; `zoom::keep` puts Cairn's back before each drawing. Ctrl+wheel first asks what lies under the pointer with an empty turn of the wheel: documents and the terminal answer through `ZoomGate` and keep the wheel.
+
+### Motion
+
+All durations and curves are in `ui/motion.slint` and become zero with one switch (the setting, the system's own setting, or while Cairn takes pictures of itself). Things move by position, size and opacity only: the software renderer can't turn or scale. Nothing moves while nobody does anything, so an idle window needs no processor time.
+
+A control shows a value that is kept elsewhere. It must not assign that property itself, because in Slint this cuts the binding: use `<=>`, or `bound: true` and change the source in the callback.
+
 ## 8. Testing strategy
+* `cairn --walk I/N`, in builds with the `walk` feature, operates every control on every screen with real clicks and keys and reports what does nothing, can't be reached with Tab, has no name for a screen reader, or stands outside the window. Every choice of every drop-down is taken with the mouse and the keyboard.
 * Unit tests for every pure module (paths, query parsing, rename planning, treemap, highlighting, formatting, chord parsing).
 * Integration tests for the job engine, scanner, search walker and duplicate finder, using small trees generated under the system temp folder (never real user data, never whole-disk scans).
 * UI verification through `cairn --snapshot <screen> <file.png>`, which renders a screen with sample data and saves a PNG — this allows checking each screen visually without manual interaction.
+* `cairn --tour <list>` takes many such pictures in one hidden window, in any size and with any panels open; a change of the interface is checked against all screens at 1280×720, 760×520 and 640×420, in narrow panes, and with large text.
 * Manual test checklist for shell interoperability (clipboard, drag-and-drop, native menu), recorded in `docs/TESTING_REPORT.md`.
 
 ## 9. Portability

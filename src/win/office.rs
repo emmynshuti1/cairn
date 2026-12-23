@@ -27,6 +27,9 @@ pub fn available(ext: &str) -> bool {
 /// Opens the file read-only in a separate, hidden Office instance with
 /// macros disabled, saves a PDF copy to `target` and closes it again.
 pub fn to_pdf(path: &Path, ext: &str, target: &Path, timeout: Duration) -> Result<(), String> {
+    if crate::dry::held("office") {
+        return Err("held".into());
+    }
     // Paths travel as environment variables: nothing in a file name can be
     // taken for a command. 3 = msoAutomationSecurityForceDisable.
     let script = match program(ext).ok_or("Unsupported document type")? {

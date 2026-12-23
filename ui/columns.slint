@@ -1,0 +1,92 @@
+// The side lists of the column view (see ColumnsView in filelist.slint).
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { TipArea } from "tooltip.slint";
+import { Glyph } from "widgets.slint";
+import { SideColumn, SideEntry, Bridge } from "state.slint";
+
+component SideRow inherits Rectangle {
+    in property <SideEntry> item;
+    in property <bool> current;       // the way to the open folder
+    in property <int> pane;
+    callback chosen();
+    accessible-role: list-item;
+    accessible-label: item.name;
+    accessible-action-default => { root.chosen(); }
+    drop := DropArea {
+        enabled: root.item.is-dir;
+        can-drop(e) => { return Bridge.drop-path-action(root.item.path, e.data); }
+        dropped(e) => { return Bridge.drop-on-path(root.item.path, e.data); }
+        touch := TipArea {
+            tip: root.item.name;
+            mouse-cursor: pointer;
+            clicked => { root.chosen(); }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.middle && root.item.is-dir { Bridge.navigate-new-tab(root.pane, root.item.path); }
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                    Bridge.activate-pane(root.pane);
+                    Bridge.place-context(root.item.path, root.item.is-dir ? "storage-dir" : "storage-file", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+    Rectangle {
+        x: 4px;
+        width: parent.width - 8px;
+        border-radius: 4px * Theme.corner-scale;
+        background: drop.has-drag ? Theme.selection-strong : root.current ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        Glyph {
+            source: Icons.for-category(root.item.category);
+            y: (parent.height - self.height) / 2;
+            tint: Theme.category-color(root.item.category).with-alpha(root.item.dimmed ? 0.5 : 1);
+        }
+        Text {
+            text: root.item.name;
+            color: root.item.dimmed ? Theme.text-muted : Theme.text;
+            font-weight: root.current ? 600 : 400;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.item.is-dir: Glyph { source: Icons.chevron-right; width: 11px; height: 11px; y: (parent.height - self.height) / 2; tint: root.current ? Theme.accent : Theme.text-faint; }
+    }
+}
+
+export component SideList inherits Rectangle {
+    in property <SideColumn> column;
+    in property <int> pane;
+    property <length> line: (Theme.compact ? 22px : 26px) * Theme.grow;
+    function show-current() {
+        if root.column.current >= 0 {
+            list.content-y = -clamp(root.column.current * root.line - list.height / 2, 0px, max(0px, root.column.items.length * root.line - list.height));
+        }
+    }
+    init => { later.running = true; }
+    property <string> path: column.path;
+    changed path => { later.running = true; }
+    later := Timer { interval: 30ms; running: false; triggered => { root.show-current(); self.running = false; } }
+    list := ListView {
+        for e[i] in root.column.items: SideRow {
+            height: root.line;
+            item: e;
+            pane: root.pane;
+            current: i == root.column.current;
+            chosen => { Bridge.column-open(root.pane, e.path, e.is-dir); }
+        }
+    }
+    if root.column.items.length == 0: Text {
+        text: root.column.note;
+        color: Theme.text-faint;
+        font-size: Theme.font-small;
+        width: parent.width - 24px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}

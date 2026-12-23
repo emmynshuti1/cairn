@@ -3,6 +3,7 @@
 
 pub mod analysis;
 pub mod db;
+pub mod dry;
 pub mod fs;
 pub mod preview;
 pub mod search;

@@ -74,6 +74,9 @@ fn libre_office(path: &Path, target: &Path) -> Result<(), String> {
 
 /// Runs a helper without a window and stops it if it takes too long.
 pub fn run(cmd: &mut Command, timeout: Duration) -> Result<(), String> {
+    if crate::dry::held("converter") {
+        return Err("held".into());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

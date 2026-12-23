@@ -24,13 +24,24 @@ fn install_panic_log() {
 /// The software renderer keeps Cairn light (about 15 MB instead of 150+ MB
 /// with an OpenGL context and graphics driver). GPU rendering is opt-in in
 /// Settings → Appearance. `SLINT_BACKEND` still overrides both.
-fn select_renderer() {
+fn select_renderer(hidden: bool) {
     if std::env::var_os("SLINT_BACKEND").is_some() {
         return;
     }
     let gpu = cairn::db::Db::open(&cairn::db::data_dir().join("cairn.db")).map(|db| db.get_bool("gpu-rendering", false)).unwrap_or(false);
     let renderer = if gpu { "femtovg" } else { "software" };
-    let ok = slint::BackendSelector::new().backend_name("winit".into()).renderer_name(renderer.into()).select();
+    let mut selector = slint::BackendSelector::new().backend_name("winit".into()).renderer_name(renderer.into());
+    if hidden {
+        // Pictures for checking the layout: out of sight, without taking the keyboard.
+        use slint::winit_030::winit::dpi::PhysicalPosition;
+        selector = selector.with_winit_window_attributes_hook(|a| {
+            let a = a.with_active(false).with_position(PhysicalPosition::new(-16000, 0));
+            #[cfg(windows)]
+            let a = slint::winit_030::winit::platform::windows::WindowAttributesExtWindows::with_skip_taskbar(a, true);
+            a
+        });
+    }
+    let ok = selector.select();
     if let Err(e) = &ok {
         eprintln!("Cairn couldn't open a window: {e}");
     }
@@ -77,6 +88,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
     // --snapshot <screen>=<file.png>   render one screen to a PNG and exit
     let snapshot = args.iter().position(|a| a == "--snapshot").map(|i| args.get(i + 1).cloned().unwrap_or_else(|| "home".into()));
+    // --tour <list>                    many pictures from one hidden window
+    let tour = args.iter().position(|a| a == "--tour").and_then(|i| args.get(i + 1)).map(|l| format!("tour:{l}"));
+    let (snapshot, tour) = (tour.clone().or(snapshot), tour.is_some());
     if args.iter().any(|a| a == "--version") {
         println!("Cairn {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -101,7 +115,22 @@ fn main() -> Result<(), slint::PlatformError> {
             return Ok(());
         }
     }
-    select_renderer();
+    // The folder Cairn was started in would be held while it runs, and
+    // couldn't be renamed or deleted.
+    let folder = folder.map(|f| std::path::absolute(&f).map(|p| p.to_string_lossy().into_owned()).unwrap_or(f));
+    if normal {
+        if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
+            let _ = std::env::set_current_dir(d);
+        }
+    }
+    #[cfg(feature = "walk")]
+    if let Some(share) = args.iter().position(|a| a == "--walk").and_then(|i| args.get(i + 1)) {
+        i_slint_backend_testing::init_integration_test_with_system_time();
+        let ui = app::start(None, true)?;
+        app::walk::run(&ui, share);
+        return slint::run_event_loop_until_quit();
+    }
+    select_renderer(tour);
     let ui = app::start(snapshot, self_test || picking)?;
     if picking {
         app::pick_for_others(&args);

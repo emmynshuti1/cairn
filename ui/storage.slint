@@ -1,19 +1,23 @@
 // Storage intelligence: treemap analysis and duplicate finder.
 
-import { ListView, CheckBox } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { CheckBox } from "controls.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Glyph, Field, TextButton, Spinner, Segmented, Card, SectionTitle, HLine, VLine, UsageBar, ProgressBar, EmptyState } from "widgets.slint";
-import { StorageState, DupState, SizeRow, Bridge, TreeTile } from "state.slint";
+import { Glyph, Field, TextButton, Spinner, Segmented, Card, SectionTitle, HLine, VLine, UsageBar, ProgressBar, EmptyState, IconButton, TabStop } from "widgets.slint";
+import { Follow, Scroller } from "motion.slint";
+import { FocusRequest, StorageState, DupState, SizeRow, Bridge, TreeTile } from "state.slint";
 
 component SizeRowView inherits Rectangle {
     in property <SizeRow> item;
     in property <int> pane;
-    height: 58px;
+    height: 58px * Theme.grow;
     border-radius: 6px * Theme.corner-scale;
     background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: item.name + ", " + item.size;
+    accessible-action-default => { if root.item.path != "" { if root.item.is-dir { Bridge.storage-crumb(root.pane, root.item.path); } else { Bridge.storage-open(root.pane, root.item.path, false); } } }
+    TabStop { y: FocusRequest.nudge; name: root.item.name + ", " + root.item.size; radius: root.border-radius; pressed => { if root.item.path != "" { if root.item.is-dir { Bridge.storage-crumb(root.pane, root.item.path); } else { Bridge.storage-open(root.pane, root.item.path, false); } } } }
     touch := TouchArea {
         mouse-cursor: pointer;
         double-clicked => { Bridge.storage-open(root.pane, root.item.path, root.item.is-dir); }
@@ -104,7 +108,7 @@ export component StorageView inherits Rectangle {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if root.storage.drive-usage >= 0: HorizontalLayout {
+                    if root.storage.drive-usage >= 0 && root.width >= 520px * Theme.grow: HorizontalLayout {
                         spacing: 8px;
                         width: 280px;
                         Text { text: root.storage.drive-text; color: Theme.text-muted; font-size: Theme.font-small; overflow: elide; }
@@ -120,11 +124,19 @@ export component StorageView inherits Rectangle {
             title: "See what's using your space";
             message: "Choose a folder or drive above and select Analyse. Cairn measures every folder in the background, then shows a treemap, the largest folders and files, and a breakdown by file type. Nothing is changed on disk.";
         }
-        if root.storage.has-data || root.storage.running: HorizontalLayout {
+        // The map beside the lists, or above them in a narrow pane.
+        if root.storage.has-data || root.storage.running: body := Rectangle {
             vertical-stretch: 1;
+            clip: true;
+            property <bool> stacked: self.width < 560px * Theme.grow;
+            property <length> map-w: root.storage.view == 1 || stacked ? self.width : self.width * 0.6;
+            property <length> map-h: stacked && root.storage.view == 0 ? self.height * 0.48 : self.height;
             // Treemap
             if root.storage.view != 2: VerticalLayout {
-                horizontal-stretch: 3;
+                x: 0px;
+                y: 0px;
+                width: body.map-w;
+                height: body.map-h;
                 padding: 12px;
                 spacing: 8px;
                 HorizontalLayout {
@@ -136,6 +148,10 @@ export component StorageView inherits Rectangle {
                             width: crumb-text.preferred-width + 12px;
                             border-radius: 4px * Theme.corner-scale;
                             background: crumb-touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: c.label;
+                            accessible-action-default => { Bridge.storage-crumb(root.pane, c.path); }
+                            TabStop { name: c.label; radius: parent.border-radius; pressed => { Bridge.storage-crumb(root.pane, c.path); } }
                             crumb-text := Text {
                                 text: c.label;
                                 color: i == root.storage.crumbs.length - 1 ? Theme.text : Theme.text-muted;
@@ -181,6 +197,13 @@ export component StorageView inherits Rectangle {
                             Text { text: t.label; color: Theme.text; font-size: Theme.font-small; font-weight: 600; overflow: elide; }
                             if parent.height > 46px: Text { text: t.size; color: Theme.text-muted; font-size: Theme.font-small - 1px; overflow: elide; }
                         }
+                        accessible-role: button;
+                        // Slivers of the map are left to the list beside it.
+                        property <bool> usable: t.is-dir && self.width >= 10px && self.height >= 10px;
+                        accessible-enabled: self.usable;
+                        accessible-label: t.label + ", " + t.size;
+                        accessible-action-default => { Bridge.storage-tile(root.pane, t.index); }
+                        TabStop { name: t.label + ", " + t.size; radius: 3px; active: parent.usable; pressed => { Bridge.storage-tile(root.pane, t.index); } }
                         tt := TouchArea {
                             mouse-cursor: t.is-dir ? pointer : default;
                             clicked => { Bridge.storage-tile(root.pane, t.index); }
@@ -194,32 +217,39 @@ export component StorageView inherits Rectangle {
                         Spinner { size: 24px; x: (parent.width - self.width) / 2; }
                     }
                 }
-                Text {
+                if body.height > 260px * Theme.grow: Text {
                     text: root.hovered-text != "" ? root.hovered-text : "Hover a block to see its size. Click a folder block to drill in.";
                     color: Theme.text-muted;
                     font-size: Theme.font-small;
                     overflow: elide;
                 }
             }
-            if root.storage.view == 0: VLine { }
+            if root.storage.view == 0: Rectangle { x: body.stacked ? 0px : body.map-w; y: body.stacked ? body.map-h : 0px; width: body.stacked ? body.width : 1px; height: body.stacked ? 1px : body.height; background: Theme.border; }
             // Side lists
             if root.storage.view != 1: VerticalLayout {
-                horizontal-stretch: 2;
-                min-width: 260px;
+                x: root.storage.view == 2 || body.stacked ? 0px : body.map-w + 1px;
+                y: root.storage.view == 2 || !body.stacked ? 0px : body.map-h + 1px;
+                width: parent.width - self.x;
+                height: parent.height - self.y;
                 padding: 12px;
                 spacing: 8px;
                 Segmented {
-                    options: ["Largest folders", "Largest files", "By type"];
+                    name: "Show";
+                    options: parent.width < 330px * Theme.grow ? ["Folders", "Files", "Types"] : ["Largest folders", "Largest files", "By type"];
                     selected: root.storage.side-tab;
                     changed-to(i) => { Bridge.storage-side-tab(root.pane, i); }
                 }
-                ListView {
-                    vertical-stretch: 1;
+                Rectangle {
+ vertical-stretch: 1;
+ sizes := ListView {
+                    
                     for row in root.storage.side-tab == 0 ? root.storage.folders : root.storage.side-tab == 1 ? root.storage.files : root.storage.types: SizeRowView {
                         item: row;
                         pane: root.pane;
                     }
                 }
+ Follow { offset <=> sizes.content-y; left: sizes.absolute-position.x; top: sizes.absolute-position.y; wide: sizes.width; tall: sizes.height; all: sizes.content-height; }
+ }
             }
         }
     }
@@ -278,12 +308,18 @@ export component DuplicatesView inherits Rectangle {
             title: "No duplicates found";
             message: "Every file in this folder is unique.";
         }
-        if root.dups.groups.length > 0: ListView {
-            vertical-stretch: 1;
+        if root.dups.groups.length > 0: Rectangle {
+ vertical-stretch: 1;
+ lv := Scroller {
+            content-width: self.visible-width;
+            content-height: groups-list.preferred-height;
+            groups-list := VerticalLayout {
+            width: lv.visible-width;
+            alignment: start;
             for g in root.dups.groups: VerticalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
-                padding-top: 8px;
+                padding-top: 8px + FocusRequest.nudge;
                 Card {
                     VerticalLayout {
                         padding: 8px;
@@ -292,13 +328,13 @@ export component DuplicatesView inherits Rectangle {
                             padding-left: 6px;
                             padding-bottom: 4px;
                             spacing: 10px;
-                            height: 28px;
+                            height: 28px * Theme.grow;
                             Text { text: g.count + " identical files · " + g.size + " each"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
                             Rectangle { horizontal-stretch: 1; }
                             Text { text: g.wasted + " reclaimable"; color: Theme.warning; font-size: Theme.font-small; vertical-alignment: center; }
                         }
                         for f[fi] in g.files: Rectangle {
-                            height: root.dups.compact ? 26px : 34px;
+                            height: (root.dups.compact ? 26px : 34px) * Theme.grow;
                             border-radius: 5px * Theme.corner-scale;
                             background: f.marked ? Theme.danger.with-alpha(0.10) : ft.has-hover ? Theme.hover : transparent;
                             ft := TouchArea {
@@ -309,6 +345,8 @@ export component DuplicatesView inherits Rectangle {
                                 padding-right: 8px;
                                 spacing: 8px;
                                 CheckBox {
+                                    bound: true;
+                                    name: "Mark " + f.name + " in " + f.folder;
                                     checked: f.marked;
                                     toggled => { Bridge.dups-toggle(root.pane, g.index, fi); }
                                 }
@@ -325,8 +363,37 @@ export component DuplicatesView inherits Rectangle {
                 }
             }
         }
-        if root.dups.groups.length > 0: Rectangle {
-            height: 52px;
+        }
+ Follow { offset <=> lv.content-y; left: lv.absolute-position.x; top: lv.absolute-position.y; wide: lv.width; tall: lv.height; all: lv.content-height; }
+ }
+        if root.dups.groups.length > 0 && root.width < 780px * Theme.grow: Rectangle {
+            height: 94px * Theme.grow;
+            background: Theme.surface-alt;
+            HLine { y: 0; }
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextButton { text: "Keep newest"; clicked => { Bridge.dups-mark(root.pane, 1); } }
+                    TextButton { text: "Keep oldest"; clicked => { Bridge.dups-mark(root.pane, 2); } }
+                    IconButton { icon: Icons.clear; tooltip: "Clear the marks"; enabled: root.dups.marked-count > 0; clicked => { Bridge.dups-mark(root.pane, 0); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.dups.marked-count > 0 ? root.dups.marked-count + " marked · " + root.dups.marked-size : "Nothing marked";
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    TextButton { text: "Recycle marked"; danger: true; enabled: root.dups.marked-count > 0; clicked => { Bridge.dups-delete(root.pane); } }
+                }
+            }
+        }
+        if root.dups.groups.length > 0 && root.width >= 780px * Theme.grow: Rectangle {
+            height: 52px * Theme.grow;
             background: Theme.surface-alt;
             HLine { y: 0; }
             HorizontalLayout {

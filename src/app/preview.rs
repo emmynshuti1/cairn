@@ -320,6 +320,8 @@ pub struct SheetModel {
     covered: HashSet<(usize, usize)>,
     /// Rows from which a merged area continues downwards: row → columns.
     joined: HashMap<usize, Vec<(usize, usize)>>,
+    /// Where every row begins, and the end of the last one.
+    tops: Vec<f32>,
     notify: ModelNotify,
 }
 
@@ -342,7 +344,15 @@ impl SheetModel {
                 }
             }
         }
-        SheetModel { sheet, book, xs, covered, joined, notify: ModelNotify::default() }
+        let mut tops = vec![0.0];
+        for r in &sheet.rows {
+            tops.push(tops.last().copied().unwrap_or(0.0) + r.height);
+        }
+        SheetModel { sheet, book, xs, covered, joined, tops, notify: ModelNotify::default() }
+    }
+
+    pub fn row_at(&self, y: f32) -> usize {
+        super::model::last_that(self.sheet.rows.len(), |r| self.tops[r] <= y)
     }
 
     fn width(&self) -> f32 {
@@ -429,7 +439,7 @@ impl Model for SheetModel {
         if at < self.width() {
             rules.push(Span2 { x: at, w: self.width() - at });
         }
-        Some(SheetLine { number: r as i32 + 1, height: row.height, cells: vec_model(cells), rules: vec_model(if self.sheet.show_grid { rules } else { vec![] }) })
+        Some(SheetLine { number: r as i32 + 1, top: self.tops[r], height: row.height, cells: vec_model(cells), rules: vec_model(if self.sheet.show_grid { rules } else { vec![] }) })
     }
     fn model_tracker(&self) -> &dyn ModelTracker {
         &self.notify
@@ -672,6 +682,8 @@ impl App {
                 let heads = (0..sheet.widths.len()).filter(|c| sheet.widths[*c] > 0.0).map(|c| ColumnHead { x: model.x(c), w: sheet.widths[c], name: sheet::col_name(c).into() }).collect();
                 pd.set_columns(vec_model(heads));
                 pd.set_sheet_width(model.width());
+                pd.set_sheet_height(model.tops.last().copied().unwrap_or(0.0));
+                super::SHEET.with(|s| *s.borrow_mut() = Some(model.clone()));
                 pd.set_sheet_grid(sheet.show_grid);
                 pd.set_sheets(vec_model(if book.names.len() > 1 { book.names.iter().map(SharedString::from).collect() } else { vec![] }));
                 pd.set_sheet_index(index as i32);

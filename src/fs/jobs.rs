@@ -160,7 +160,13 @@ pub struct JobReport {
     pub skipped: u64,
     pub elapsed: Duration,
     pub started: SystemTime,
+    /// A folder Windows Security keeps Cairn from changing, if that is why
+    /// something failed (see `platform::protection`).
+    pub blocked: Option<PathBuf>,
 }
+
+/// Why an item failed in a folder protected by Windows Security.
+pub const BLOCKED: &str = "Windows Security doesn't let Cairn change this folder";
 
 pub struct ConflictRequest {
     pub job: JobId,
@@ -285,6 +291,7 @@ impl JobEngine {
                 skipped: 0,
                 elapsed: Duration::ZERO,
                 started: SystemTime::now(),
+                blocked: None,
             }));
         }
     }
@@ -352,6 +359,16 @@ pub fn summarize(report: &JobReport) -> String {
         format!("{} items", crate::util::format_count(spec.sources.len() as u64))
     };
     let dest = spec.dest.as_deref().map(display_name).unwrap_or_default();
+    let problems = report.failures.len() as u64;
+    if report.state == JobState::DoneWithErrors && report.did_nothing() {
+        return match (&spec.label, spec.kind) {
+            (Some(l), _) => format!("Didn't work: {l}"),
+            (_, JobKind::Copy) => format!("Couldn't copy {what} to {dest}"),
+            (_, JobKind::Move) => format!("Couldn't move {what} to {dest}"),
+            (_, JobKind::Recycle) => format!("Couldn't move {what} to the Recycle Bin"),
+            (_, JobKind::Delete) => format!("Couldn't delete {what}"),
+        };
+    }
     let base = if let Some(l) = &spec.label {
         l.clone()
     } else {
@@ -364,9 +381,47 @@ pub fn summarize(report: &JobReport) -> String {
     };
     match report.state {
         JobState::Cancelled => format!("{base} (cancelled)"),
-        JobState::DoneWithErrors => format!("{base} ({} problem(s))", report.failures.len()),
+        JobState::DoneWithErrors => format!("{base} ({})", crate::util::plural(problems, "problem", "problems")),
         JobState::Failed => format!("{base} (failed)"),
         _ => base,
+    }
+}
+
+impl JobReport {
+    /// Whether the operation failed without changing anything.
+    pub fn did_nothing(&self) -> bool {
+        !self.failures.is_empty() && self.items_done == 0 && self.effects.is_empty()
+    }
+
+    /// Finds out whether Windows Security caused the failures, and says so
+    /// instead of "not found" or "access denied".
+    fn find_blocked(&mut self) {
+        let mut known: Vec<(PathBuf, bool)> = Vec::new();
+        for f in &mut self.failures {
+            let from = f.source.parent().map(Path::to_path_buf);
+            let to = f.dest_dir.clone();
+            let folders = match self.spec.kind {
+                JobKind::Copy => [to, None],
+                JobKind::Move => [to, from],
+                JobKind::Recycle | JobKind::Delete => [from, None],
+            };
+            for d in folders.into_iter().flatten() {
+                let blocked = match known.iter().find(|k| k.0 == d) {
+                    Some(k) => k.1,
+                    None if known.len() >= 20 => false,
+                    None => {
+                        let b = super::blocked::blocks(&d);
+                        known.push((d.clone(), b));
+                        b
+                    }
+                };
+                if blocked {
+                    f.message = BLOCKED.into();
+                    self.blocked.get_or_insert(d);
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -429,7 +484,7 @@ impl Runner {
         } else {
             JobState::Done
         };
-        JobReport {
+        let mut report = JobReport {
             id: self.id,
             title: self.title,
             spec: self.spec,
@@ -441,7 +496,10 @@ impl Runner {
             skipped: self.skipped,
             elapsed: self.start.elapsed(),
             started: self.started,
-        }
+            blocked: None,
+        };
+        report.find_blocked();
+        report
     }
 
     fn emit(&mut self, force: bool) {
@@ -527,6 +585,7 @@ impl Runner {
                         }
                     }
                 }
+                Err(e) if existing.len() == 1 && paths::exists_no_follow(&existing[0]) => self.fail(&existing[0], None, e),
                 Err(_) => {
                     // Retry one by one to find the item(s) that failed.
                     for p in &existing {
@@ -731,6 +790,7 @@ impl Runner {
 
         if is_move && paths::same_volume(src, &target) {
             // Instant rename; never replaces (we resolved conflicts above).
+            super::watcher::let_go(src);
             match std::fs::rename(src, &target) {
                 Ok(()) => {
                     self.effects.push(Effect::Moved { from: src.to_path_buf(), to: target.clone() });
@@ -787,6 +847,7 @@ impl Runner {
         }
         if all_ok && self.spec.kind == JobKind::Move {
             // Everything moved out; remove the now-empty source folder.
+            super::watcher::let_go(src);
             let _ = std::fs::remove_dir(src);
         }
         all_ok
@@ -893,6 +954,7 @@ pub fn measure(path: &Path, cancel: &AtomicBool) -> (u64, u64) {
 pub fn delete_permanently(path: &Path) -> std::io::Result<()> {
     let md = std::fs::symlink_metadata(path)?;
     let long = paths::to_long(path);
+    super::watcher::let_go(path);
     if md.is_dir() {
         match std::fs::remove_dir_all(&long) {
             Ok(()) => Ok(()),
@@ -1048,6 +1110,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn failures_in_a_protected_folder_name_windows_security() {
+        let d = tmp("blocked");
+        let failed = |kind, source: PathBuf, dest: Option<PathBuf>| {
+            let mut r = JobReport { id: 1, spec: JobSpec::new(kind, vec![source.clone()], dest.clone(), ConflictPolicy::Skip), title: String::new(), state: JobState::DoneWithErrors, failures: vec![Failure { source, dest_dir: dest, message: "access denied".into() }], effects: vec![], items_done: 0, bytes_done: 0, skipped: 0, elapsed: Duration::ZERO, started: SystemTime::now(), blocked: None };
+            r.find_blocked();
+            r
+        };
+        let other = d.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        crate::fs::blocked::pretend(Some(d.clone()));
+        let r = failed(JobKind::Recycle, d.join("a.txt"), None);
+        assert_eq!((r.blocked.as_deref(), r.failures[0].message.as_str()), (Some(d.as_path()), BLOCKED));
+        assert_eq!(summarize(&r), "Couldn't move \"a.txt\" to the Recycle Bin");
+        assert_eq!(failed(JobKind::Copy, other.join("a.txt"), Some(d.clone())).blocked, Some(d.clone()));
+        assert_eq!(failed(JobKind::Move, d.join("a.txt"), Some(other.clone())).blocked, Some(d.clone()));
+        // Reading from a protected folder is allowed, so a copy out of it fails for another reason.
+        let r = failed(JobKind::Copy, d.join("a.txt"), Some(other));
+        assert_eq!((r.blocked, r.failures[0].message.as_str()), (None, "access denied"));
+        crate::fs::blocked::pretend(None);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Engine whose events go into a channel; conflicts are answered with `answer`.

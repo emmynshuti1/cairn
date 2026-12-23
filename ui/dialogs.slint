@@ -1,15 +1,21 @@
 // Modal dialogs and overlays. Each overlay covers the window with a scrim so
 // clicks outside close or block it as appropriate.
 
-import { LineEdit, CheckBox, ComboBox, SpinBox, ListView, TextEdit } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { LineEdit, CheckBox, ComboBox, SpinBox, TextEdit } from "controls.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Glyph, IconButton, TextButton, Field, Segmented, HLine, SectionTitle, Spinner } from "widgets.slint";
+import { Glyph, IconButton, TextButton, Field, Segmented, HLine, SectionTitle, Spinner, Motion, TabStop } from "widgets.slint";
+import { Follow, Scroller, Strip, Layers } from "motion.slint";
 import { Dialogs, Bridge, PaletteItem, MenuEntry, FocusRequest } from "state.slint";
 
 export component Scrim inherits Rectangle {
     callback dismissed();
     background: Theme.scrim;
+    property <float> t: Motion.on ? 0 : 1;
+    animate t { duration: Motion.normal; easing: ease-out; }
+    init => { self.t = 1; }
+    opacity: t;
     TouchArea {
         clicked => { root.dismissed(); }
     }
@@ -21,25 +27,38 @@ export component DialogFrame inherits Rectangle {
     in property <bool> has-icon: false;
     in property <color> icon-tint: Theme.accent;
     callback close();
-    background: Theme.raised;
-    border-radius: Theme.radius-large;
-    border-width: 1px;
-    border-color: Theme.border;
-    drop-shadow-blur: 30px;
-    drop-shadow-offset-y: 8px;
-    drop-shadow-color: Theme.shadow;
     accessible-role: groupbox;
     accessible-label: title;
-    // Swallow clicks so they do not reach the scrim.
-    TouchArea { }
-    VerticalLayout {
+    preferred-height: content.preferred-height;
+    preferred-width: content.preferred-width;
+    // Rises into place.
+    property <float> t: Motion.on ? 0 : 1;
+    animate t { duration: Motion.normal; easing: Motion.settle; }
+    init => { self.t = 1; }
+    opacity: min(1, t * 1.6);
+    Rectangle {
+        y: (1 - root.t) * 22px;
+        height: parent.height;
+        background: Theme.raised;
+        border-radius: Theme.radius-large;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.shadow;
+        // Swallow clicks so they do not reach the scrim.
+        TouchArea { }
+    }
+    content := VerticalLayout {
+        y: (1 - root.t) * 22px;
+        height: parent.height;
         padding: 20px;
         spacing: 14px;
         HorizontalLayout {
             spacing: 10px;
             if root.has-icon: Glyph { source: root.icon; width: 20px; height: 20px; tint: root.icon-tint; y: 2px; }
             Text { text: root.title; color: Theme.text; font-size: Theme.font-title + 1px; font-weight: 600; horizontal-stretch: 1; wrap: word-wrap; }
-            IconButton { icon: Icons.close; size: 26px; glyph-size: 12px; tooltip: "Close"; clicked => { root.close(); } }
+            IconButton { over: true; icon: Icons.close; size: 26px; glyph-size: 12px; tooltip: "Close"; clicked => { root.close(); } }
         }
         @children
     }
@@ -48,7 +67,7 @@ export component DialogFrame inherits Rectangle {
 export component ConfirmDialog inherits Rectangle {
     Scrim { dismissed => { Bridge.confirm-result(false); } }
     frame := DialogFrame {
-        width: min(parent.width - 40px, 460px);
+        width: min(parent.width - 40px, 460px * Theme.grow);
         height: self.preferred-height;
         title: Dialogs.confirm-title;
         has-icon: true;
@@ -56,7 +75,11 @@ export component ConfirmDialog inherits Rectangle {
         icon-tint: Dialogs.confirm-danger ? Theme.danger : Theme.accent;
         close => { Bridge.confirm-result(false); }
         FocusScope {
-            init => { self.focus(); }
+            init => { FocusRequest.claimed = FocusRequest.list-token; self.focus(); }
+            property <int> opened: FocusRequest.opened;
+            property <bool> front: Layers.confirm-front;
+            changed opened => { if self.front { FocusRequest.claimed = FocusRequest.list-token; self.focus(); } }
+            changed front => { if self.front { FocusRequest.claimed = FocusRequest.list-token; self.focus(); } }
             key-pressed(e) => {
                 if e.text == Key.Escape { Bridge.confirm-result(false); return accept; }
                 if e.text == Key.Return { Bridge.confirm-result(true); return accept; }
@@ -71,8 +94,8 @@ export component ConfirmDialog inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { Bridge.confirm-result(false); } }
-            TextButton {
+            TextButton { over: true; text: "Cancel"; clicked => { Bridge.confirm-result(false); } }
+            TextButton { over: true;
                 text: Dialogs.confirm-ok;
                 primary: !Dialogs.confirm-danger;
                 danger: Dialogs.confirm-danger;
@@ -85,20 +108,25 @@ export component ConfirmDialog inherits Rectangle {
 export component InputDialog inherits Rectangle {
     Scrim { dismissed => { Bridge.input-result(false, ""); } }
     DialogFrame {
-        width: min(parent.width - 40px, 440px);
+        width: min(parent.width - 40px, 440px * Theme.grow);
         height: self.preferred-height;
         title: Dialogs.input-title;
         close => { Bridge.input-result(false, ""); }
         VerticalLayout {
             spacing: 6px;
             Text { text: Dialogs.input-label; color: Theme.text-muted; font-size: Theme.font-small; }
-            input := Field {
+            input := Field { over: true;
+                name: Dialogs.input-label;
                 text: Dialogs.input-value;
                 clearable: false;
                 init => {
                     self.focus-input();
                     if Dialogs.input-select-end > 0 { self.set-selection(0, Dialogs.input-select-end); }
                 }
+                property <int> opened: FocusRequest.opened;
+                property <bool> front: Layers.input-front;
+                changed opened => { if self.front { self.text = Dialogs.input-value; self.focus-input(); if Dialogs.input-select-end > 0 { self.set-selection(0, Dialogs.input-select-end); } } }
+                changed front => { if self.front { self.focus-input(); } }
                 edited(t) => { Bridge.input-changed(t); }
                 accepted(t) => { if Dialogs.input-error == "" { Bridge.input-result(true, t); } }
                 escape => { Bridge.input-result(false, ""); }
@@ -114,8 +142,8 @@ export component InputDialog inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { Bridge.input-result(false, ""); } }
-            TextButton {
+            TextButton { over: true; text: "Cancel"; clicked => { Bridge.input-result(false, ""); } }
+            TextButton { over: true;
                 text: Dialogs.input-ok;
                 primary: true;
                 enabled: Dialogs.input-error == "" && input.text != "";
@@ -128,13 +156,29 @@ export component InputDialog inherits Rectangle {
 export component ConflictDialog inherits Rectangle {
     Scrim { }
     DialogFrame {
-        width: min(parent.width - 40px, 520px);
+        width: min(parent.width - 40px, 520px * Theme.grow);
         height: self.preferred-height;
         title: "\"" + Dialogs.conflict-name + "\" already exists";
         has-icon: true;
         icon: Icons.warning;
         icon-tint: Theme.warning;
         close => { Bridge.conflict-result(0); }
+        // It comes up in the middle of an operation: keys must not go to the
+        // files or the terminal behind it. Enter does the harmless thing.
+        FocusScope {
+            width: 0px;
+            height: 0px;
+            init => { FocusRequest.claimed = FocusRequest.list-token; self.focus(); }
+            property <int> opened: FocusRequest.opened;
+            property <bool> front: Layers.conflict-front;
+            changed opened => { if self.front { FocusRequest.claimed = FocusRequest.list-token; self.focus(); } }
+            changed front => { if self.front { FocusRequest.claimed = FocusRequest.list-token; self.focus(); } }
+            key-pressed(e) => {
+                if e.text == Key.Escape { Bridge.conflict-result(0); return accept; }
+                if e.text == Key.Return { Bridge.conflict-result(1); return accept; }
+                return e.text == Key.Tab || e.text == Key.Backtab ? reject : accept;
+            }
+        }
         HorizontalLayout {
             spacing: 12px;
             Rectangle {
@@ -170,18 +214,18 @@ export component ConflictDialog inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 8px;
-            CheckBox {
+            CheckBox { over: true;
                 text: Dialogs.conflict-remaining != "" ? "Do this for all conflicts (" + Dialogs.conflict-remaining + ")" : "Do this for all conflicts in this operation";
                 checked <=> Dialogs.conflict-apply-all;
             }
         }
         HorizontalLayout {
             spacing: 8px;
-            TextButton { text: "Cancel operation"; clicked => { Bridge.conflict-result(3); } }
+            TextButton { over: true; text: "Cancel operation"; clicked => { Bridge.conflict-result(3); } }
             Rectangle { horizontal-stretch: 1; }
-            TextButton { text: "Skip"; clicked => { Bridge.conflict-result(0); } }
-            TextButton { text: "Keep both"; primary: true; clicked => { Bridge.conflict-result(1); } }
-            TextButton { text: "Replace"; clicked => { Bridge.conflict-result(2); } }
+            TextButton { over: true; text: "Skip"; clicked => { Bridge.conflict-result(0); } }
+            TextButton { over: true; text: "Keep both"; primary: true; clicked => { Bridge.conflict-result(1); } }
+            TextButton { over: true; text: "Replace"; clicked => { Bridge.conflict-result(2); } }
         }
     }
 }
@@ -189,37 +233,53 @@ export component ConflictDialog inherits Rectangle {
 export component BatchRenameDialog inherits Rectangle {
     Scrim { }
     DialogFrame {
-        width: min(parent.width - 40px, 760px);
-        height: min(parent.height - 40px, 600px);
+        width: min(parent.width - 40px, 760px * Theme.grow);
+        height: min(parent.height - 40px, 600px * Theme.grow);
         title: "Rename " + Dialogs.rename-preview.length + " items";
         has-icon: true;
         icon: Icons.rename;
         close => { Bridge.rename-dialog-result(false); }
         HorizontalLayout {
             spacing: 16px;
-            VerticalLayout {
-                width: 280px;
+            vertical-stretch: 1;
+            min-height: 60px;
+            rules := Scroller {
+              width: min(280px, root.width * 0.42);
+              min-height: 60px;
+              content-width: self.visible-width;
+              content-height: choices.preferred-height;
+              Follow { over: true; offset <=> rules.content-y; left: rules.absolute-position.x; top: rules.absolute-position.y; wide: rules.width; tall: rules.height; all: choices.preferred-height; }
+              choices := VerticalLayout {
+                  y: FocusRequest.nudge;
+                width: parent.visible-width;
+                padding-right: 10px;
                 spacing: 8px;
                 alignment: start;
                 SectionTitle { text: "FIND AND REPLACE"; }
-                LineEdit {
+                LineEdit { over: true;
                     placeholder-text: "Find";
+                    init => { self.focus-input(); }
                     text <=> Dialogs.rename-find;
+                    property <int> opened: FocusRequest.opened;
+                    property <bool> front: Layers.rename-front;
+                    changed opened => { if self.front { self.focus-input(); } }
+                    changed front => { if self.front { self.focus-input(); } }
                     edited => { Bridge.rename-dialog-changed(); }
                 }
-                LineEdit {
+                LineEdit { over: true;
                     placeholder-text: "Replace with";
                     text <=> Dialogs.rename-replace;
                     edited => { Bridge.rename-dialog-changed(); }
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    CheckBox { text: "Regex"; checked <=> Dialogs.rename-regex; toggled => { Bridge.rename-dialog-changed(); } }
-                    CheckBox { text: "Match case"; checked <=> Dialogs.rename-match-case; toggled => { Bridge.rename-dialog-changed(); } }
+                    CheckBox { over: true; text: "Regex"; checked <=> Dialogs.rename-regex; toggled => { Bridge.rename-dialog-changed(); } }
+                    CheckBox { over: true; text: "Match case"; checked <=> Dialogs.rename-match-case; toggled => { Bridge.rename-dialog-changed(); } }
                 }
                 Rectangle { height: 4px; }
                 SectionTitle { text: "NEW NAME TEMPLATE"; }
-                LineEdit {
+                LineEdit { over: true;
+                    name: "New name template";
                     text <=> Dialogs.rename-template;
                     edited => { Bridge.rename-dialog-changed(); }
                 }
@@ -232,7 +292,8 @@ export component BatchRenameDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: "Numbers start at"; color: Theme.text-muted; vertical-alignment: center; }
-                    SpinBox {
+                    SpinBox { over: true;
+                        name: "Numbers start at";
                         width: 110px;
                         minimum: 0;
                         maximum: 100000;
@@ -242,11 +303,13 @@ export component BatchRenameDialog inherits Rectangle {
                 }
                 Rectangle { height: 4px; }
                 SectionTitle { text: "LETTER CASE"; }
-                ComboBox {
+                ComboBox { over: true;
+                    name: "Letter case";
                     model: ["Keep as is", "lowercase", "UPPERCASE", "Title Case"];
                     current-index <=> Dialogs.rename-case;
                     selected => { Bridge.rename-dialog-changed(); }
                 }
+              }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -258,7 +321,7 @@ export component BatchRenameDialog inherits Rectangle {
                     border-radius: 6px * Theme.corner-scale;
                     ListView {
                         for r in Dialogs.rename-preview: HorizontalLayout {
-                            height: 30px;
+                            height: 30px * Theme.grow;
                             padding-left: 10px;
                             padding-right: 10px;
                             spacing: 8px;
@@ -282,18 +345,26 @@ export component BatchRenameDialog inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { Bridge.rename-dialog-result(false); } }
-            TextButton { text: "Rename"; primary: true; enabled: Dialogs.rename-ok; clicked => { Bridge.rename-dialog-result(true); } }
+            TextButton { over: true; text: "Cancel"; clicked => { Bridge.rename-dialog-result(false); } }
+            TextButton { over: true; text: "Rename"; primary: true; enabled: Dialogs.rename-ok; clicked => { Bridge.rename-dialog-result(true); } }
         }
     }
 }
 
 export component CommandPalette inherits Rectangle {
     Scrim { dismissed => { Bridge.palette-close(); } }
-    Rectangle {
-        y: 70px;
-        width: min(parent.width - 40px, 620px);
-        height: min(parent.height - 110px, box.preferred-height);
+    box := Rectangle {
+        property <length> line: 40px * Theme.grow;
+        property <length> head: 16px + 40px * Theme.grow;
+        property <length> foot: 30px * Theme.grow;
+        property <int> count: Dialogs.palette-items.length;
+        property <float> t: Motion.on ? 0 : 1;
+        animate t { duration: Motion.normal; easing: Motion.settle; }
+        init => { self.t = 1; }
+        opacity: min(1, t * 1.6);
+        y: min(70px, parent.height * 0.1) - (1 - t) * 18px;
+        width: min(parent.width - 32px, 660px * Theme.grow);
+        height: min(parent.height - min(70px, parent.height * 0.1) - 24px, head + 2px + max(1, count) * line + foot + 4px);
         background: Theme.raised;
         border-radius: Theme.radius-large;
         border-width: 1px;
@@ -302,57 +373,77 @@ export component CommandPalette inherits Rectangle {
         drop-shadow-offset-y: 8px;
         drop-shadow-color: Theme.shadow;
         clip: true;
+        function choose(i: int) {
+            Dialogs.palette-selected = clamp(i, 0, max(0, box.count - 1));
+            let top = Dialogs.palette-selected * box.line;
+            if top < -list.content-y { list.content-y = -top; }
+            if top + box.line > -list.content-y + list.height { list.content-y = -(top + box.line - list.height); }
+        }
         TouchArea { }
-        box := VerticalLayout {
-            padding: 8px;
-            spacing: 6px;
-            query := Field {
-                height: 38px;
-                font-size: 14px;
-                has-icon: true;
-                icon: Icons.command;
-                placeholder: "Type a command, folder or workspace…";
-                text: Dialogs.palette-query;
-                clearable: false;
-                init => { self.focus-input(); }
-                edited(t) => { Bridge.palette-changed(t); }
-                accepted => { Bridge.palette-run(Dialogs.palette-selected); }
-                escape => { Bridge.palette-close(); }
-                key(e) => {
-                    if e.text == Key.DownArrow {
-                        Dialogs.palette-selected = min(Dialogs.palette-selected + 1, Dialogs.palette-items.length - 1);
-                        return accept;
-                    }
-                    if e.text == Key.UpArrow {
-                        Dialogs.palette-selected = max(Dialogs.palette-selected - 1, 0);
-                        return accept;
-                    }
-                    return reject;
-                }
+        query := Field { over: true;
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: 40px * Theme.grow;
+            font-size: 14px;
+            has-icon: true;
+            icon: Icons.search;
+            placeholder: "Go to any file or folder, or run a command…";
+            text <=> Dialogs.palette-query;
+            clearable: false;
+            init => { self.focus-input(); }
+            edited(t) => { list.content-y = 0px; Bridge.palette-changed(t); }
+            property <int> opened: FocusRequest.opened;
+            property <bool> front: Layers.palette-front;
+            changed opened => { if self.front { self.focus-input(); } }
+            changed front => { if self.front { self.focus-input(); } }
+            accepted => { Bridge.palette-run(Dialogs.palette-selected, false); }
+            escape => { Bridge.palette-close(); }
+            key(e) => {
+                if e.text == Key.DownArrow { box.choose(Dialogs.palette-selected + 1); return accept; }
+                if e.text == Key.UpArrow { box.choose(Dialogs.palette-selected - 1); return accept; }
+                if e.text == Key.PageDown { box.choose(Dialogs.palette-selected + 8); return accept; }
+                if e.text == Key.PageUp { box.choose(Dialogs.palette-selected - 8); return accept; }
+                if e.text == Key.Return && e.modifiers.control { Bridge.palette-run(Dialogs.palette-selected, true); return accept; }
+                return reject;
             }
-            if Dialogs.palette-items.length == 0: Text {
-                text: "No matches";
-                color: Theme.text-muted;
-                height: 36px;
-                vertical-alignment: center;
-                horizontal-alignment: center;
-            }
+        }
+        if box.count == 0: Text {
+            y: box.head + 2px;
+            text: "Nothing found";
+            color: Theme.text-muted;
+            height: 40px * Theme.grow;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        list := Strip {
+            x: 8px;
+            y: box.head;
+            width: parent.width - 16px;
+            height: parent.height - box.head - box.foot;
+            interactive: false;
+            content-height: box.count * box.line;
             for item[i] in Dialogs.palette-items: Rectangle {
-                height: 36px;
-                visible: i < 12;
+                y: i * box.line;
+                height: box.line;
                 border-radius: 6px * Theme.corner-scale;
                 background: i == Dialogs.palette-selected ? Theme.selection : pt.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: item.title;
                 pt := TouchArea {
-                    clicked => { Bridge.palette-run(i); }
+                    mouse-cursor: pointer;
+                    clicked => { Bridge.palette-run(i, false); }
                 }
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
-                    spacing: 10px;
+                    spacing: 11px;
                     Glyph {
-                        source: item.icon == 1 ? Icons.folder : item.icon == 2 ? Icons.workspace : item.icon == 3 ? Icons.history : Icons.chevron-right;
+                        source: item.category >= 0 ? Icons.for-category(item.category) : Icons.for-menu(item.icon);
+                        width: 17px;
+                        height: 17px;
                         y: (parent.height - self.height) / 2;
-                        tint: item.icon == 1 ? Theme.category-color(0) : Theme.text-muted;
+                        tint: item.category >= 0 ? Theme.category-color(item.category) : i == Dialogs.palette-selected ? Theme.accent : Theme.text-muted;
                     }
                     VerticalLayout {
                         alignment: center;
@@ -373,6 +464,28 @@ export component CommandPalette inherits Rectangle {
                 }
             }
         }
+        if list.content-height > list.height: Rectangle {
+            x: parent.width - 6px;
+            y: list.y + (list.height - self.height) * (-list.content-y / max(1px, list.content-height - list.height));
+            width: 3px;
+            height: max(24px, list.height * (list.height / list.content-height));
+            border-radius: 1.5px;
+            background: Theme.border-strong;
+        }
+        Rectangle {
+            y: parent.height - box.foot;
+            height: box.foot;
+            background: Theme.surface-alt;
+            Text {
+                x: 16px;
+                width: parent.width - 32px;
+                text: Dialogs.palette-note != "" ? Dialogs.palette-note : "↑↓ choose   ·   Enter open   ·   Ctrl+Enter show in its folder   ·   filters: ext:pdf  size:>10mb";
+                color: Theme.text-faint;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
     }
 }
 
@@ -384,11 +497,17 @@ export component ContextMenu inherits Rectangle {
         }
     }
     menu := Rectangle {
-        property <length> w: 260px;
+        property <length> w: min(276px * Theme.grow, parent.width - 12px);
+        property <length> line: 29px * Theme.grow;
         // Menus longer than the window scroll.
         property <length> h: min(box.preferred-height, parent.height - 12px);
         x: clamp(Dialogs.menu-x, 6px, parent.width - w - 6px);
-        y: Dialogs.menu-y + h <= parent.height - 6px ? Dialogs.menu-y : Dialogs.menu-y - h >= 6px ? Dialogs.menu-y - h : parent.height - h - 6px;
+        property <bool> below: Dialogs.menu-y + h <= parent.height - 6px;
+        property <float> t: Motion.on ? 0 : 1;
+        animate t { duration: Motion.normal * 0.7; easing: Motion.settle; }
+        init => { self.t = 1; }
+        opacity: 0.2 + 0.8 * t;
+        y: (1 - t) * (below ? -8px : 8px) + (Dialogs.menu-y + h <= parent.height - 6px ? Dialogs.menu-y : Dialogs.menu-y - h >= 6px ? Dialogs.menu-y - h : parent.height - h - 6px);
         width: w;
         height: h;
         background: Theme.raised;
@@ -401,65 +520,112 @@ export component ContextMenu inherits Rectangle {
         accessible-role: list;
         accessible-label: "Context menu";
         FocusScope {
-            init => { self.focus(); }
+            init => { FocusRequest.claimed = FocusRequest.list-token; self.focus(); }
+            property <int> opened: FocusRequest.opened;
+            property <bool> front: Layers.menu-front;
+            changed opened => { if self.front { FocusRequest.claimed = FocusRequest.list-token; self.focus(); } }
+            changed front => { if self.front { FocusRequest.claimed = FocusRequest.list-token; self.focus(); } }
             key-pressed(e) => {
-                if e.text == Key.Escape { Bridge.menu-closed(); return accept; }
+                if e.text == Key.Escape || e.text == Key.LeftArrow { Bridge.menu-closed(); return accept; }
+                // Tab goes through the menu too, instead of leaving it.
+                if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { Dialogs.menu-current = Bridge.menu-step(Dialogs.menu-current, 1); return accept; }
+                if e.text == Key.UpArrow || e.text == Key.Backtab || e.text == Key.Tab { Dialogs.menu-current = Bridge.menu-step(Dialogs.menu-current, -1); return accept; }
+                if e.text == Key.Home { Dialogs.menu-current = Bridge.menu-step(-1, 1); return accept; }
+                if e.text == Key.End { Dialogs.menu-current = Bridge.menu-step(-1, -1); return accept; }
+                if (e.text == Key.Return || e.text == " " || e.text == Key.RightArrow) && Dialogs.menu-current >= 0 {
+                    Bridge.menu-run(Dialogs.menu-entries[Dialogs.menu-current].id);
+                    return accept;
+                }
+                if !e.modifiers.control && !e.modifiers.alt { Dialogs.menu-current = Bridge.menu-letter(Dialogs.menu-current, e.text); return accept; }
                 return reject;
             }
         }
         TouchArea { }
-        Flickable {
-            interactive: box.preferred-height > self.height;
+        scroller := Strip {
+            interactive: false;
             content-height: box.preferred-height;
             box := VerticalLayout {
-            padding: 4px;
-            for entry in Dialogs.menu-entries: Rectangle {
-                height: entry.separator ? 9px : 30px;
-                if entry.separator: Rectangle {
-                    height: 1px;
-                    x: 8px;
-                    width: parent.width - 16px;
-                    background: Theme.border;
-                }
-                if !entry.separator: Rectangle {
-                    border-radius: 5px * Theme.corner-scale;
-                    background: mt.has-hover && entry.enabled ? Theme.hover : transparent;
-                    accessible-role: button;
-                    accessible-label: entry.title;
-                    accessible-enabled: entry.enabled;
-                    mt := TouchArea {
-                        enabled: entry.enabled;
-                        clicked => { Bridge.menu-run(entry.id); }
-                    }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 10px;
-                        spacing: 8px;
-                        if entry.dot > 0: Rectangle { width: 12px; height: 12px; y: (parent.height - self.height) / 2; border-radius: 6px; background: Theme.tag-color(entry.dot); }
-                        Text {
-                            text: entry.title;
-                            color: !entry.enabled ? Theme.text-faint : entry.danger ? Theme.danger : Theme.text;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            overflow: elide;
+                padding: 4px;
+                for entry[i] in Dialogs.menu-entries: cell := Rectangle {
+                    height: entry.separator ? 9px : menu.line;
+                    property <bool> current: Dialogs.menu-current == i;
+                    changed current => {
+                        if cell.current {
+                            if cell.y < -scroller.content-y { scroller.content-y = min(0px, -cell.y + 4px); }
+                            if cell.y + cell.height > -scroller.content-y + scroller.height { scroller.content-y = -(cell.y + cell.height + 4px - scroller.height); }
                         }
-                        Text {
-                            text: entry.shortcut;
-                            color: Theme.text-faint;
-                            font-size: Theme.font-small;
-                            vertical-alignment: center;
+                    }
+                    if entry.separator: Rectangle {
+                        height: 1px;
+                        x: 8px;
+                        width: parent.width - 16px;
+                        background: Theme.border;
+                    }
+                    if !entry.separator: Rectangle {
+                        border-radius: 5px * Theme.corner-scale;
+                        background: (mt.has-hover || cell.current) && entry.enabled ? (entry.danger ? Theme.danger.with-alpha(0.14) : Theme.hover) : transparent;
+                        border-width: cell.current ? 1px : 0px;
+                        border-color: entry.danger ? Theme.danger : Theme.accent;
+                        accessible-role: button;
+                        accessible-label: entry.title;
+                        accessible-enabled: entry.enabled;
+                        accessible-action-default => { Bridge.menu-run(entry.id); }
+                        mt := TouchArea {
+                            enabled: entry.enabled;
+                            clicked => { Bridge.menu-run(entry.id); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            if Dialogs.menu-columns: Rectangle {
+                                width: 16px;
+                                if entry.checked: Glyph { source: Icons.check; width: 15px; height: 15px; tint: Theme.accent; }
+                                if !entry.checked && entry.dot == 0 && entry.icon > 0: Glyph {
+                                    source: Icons.for-menu(entry.icon);
+                                    width: 15px;
+                                    height: 15px;
+                                    tint: !entry.enabled ? Theme.text-faint.with-alpha(0.5) : entry.danger ? Theme.danger : Theme.text-muted;
+                                }
+                            }
+                            if entry.dot > 0: Rectangle { width: 12px; height: 12px; y: (parent.height - self.height) / 2; border-radius: 6px; background: Theme.tag-color(entry.dot); }
+                            Text {
+                                text: entry.title;
+                                color: !entry.enabled ? Theme.text-faint : entry.danger ? Theme.danger : Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: entry.shortcut;
+                                color: Theme.text-faint;
+                                font-size: Theme.font-small;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }
             }
-            }
+        }
+        // More below or above.
+        if box.preferred-height > menu.height + 1px: Rectangle {
+            x: parent.width - 5px;
+            y: 3px + (parent.height - 6px - self.height) * (-scroller.content-y / max(1px, box.preferred-height - menu.height));
+            width: 3px;
+            height: max(24px, (parent.height - 6px) * (parent.height / box.preferred-height));
+            border-radius: 1.5px;
+            background: Theme.border-strong;
         }
     }
 }
 
 export component Toast inherits Rectangle {
-    width: min(row.preferred-width + 28px, 760px);
-    height: 44px;
+    // Never wider than the window: long messages take several lines.
+    in property <length> room: 760px;
+    width: min(row.preferred-width + 28px, min(760px, root.room));
+    height: max(44px * Theme.grow, words.preferred-height + 20px);
+    // Read out by screen readers when it comes up.
+    accessible-live-region: polite;
     background: Theme.dark ? #2C3238 : #22272C;
     border-radius: 8px * Theme.corner-scale;
     drop-shadow-blur: 16px;
@@ -476,24 +642,29 @@ export component Toast inherits Rectangle {
             y: (parent.height - self.height) / 2;
             tint: Dialogs.toast-kind == 1 ? #4CC38A : Dialogs.toast-kind == 2 ? #E8B04A : Dialogs.toast-kind == 3 ? #F0675D : #9FD9D1;
         }
-        Text { text: Dialogs.toast-text; color: #F2F4F6; vertical-alignment: center; overflow: elide; }
+        words := Text { text: Dialogs.toast-text; color: #F2F4F6; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
         if Dialogs.toast-action != "": Rectangle {
             width: act.preferred-width + 18px;
-            height: 28px;
+            height: 28px * Theme.grow;
             y: (parent.height - self.height) / 2;
             border-radius: 5px * Theme.corner-scale;
             background: at.has-hover ? #FFFFFF22 : #FFFFFF11;
             act := Text { text: Dialogs.toast-action; color: #8FE0D5; font-weight: 600; }
+            accessible-role: button;
+            accessible-label: Dialogs.toast-action;
+            accessible-action-default => { Bridge.toast-action-clicked(); }
+            TabStop { over: true; name: Dialogs.toast-action; radius: parent.border-radius; pressed => { Bridge.toast-action-clicked(); } }
             at := TouchArea { mouse-cursor: pointer; clicked => { Bridge.toast-action-clicked(); } }
         }
+        IconButton { over: true; icon: Icons.close; size: 24px; glyph-size: 10px; tint: #C9D0D6; tooltip: "Close this message"; tooltip-above: true; y: (parent.height - self.height) / 2; clicked => { Dialogs.toast-visible = false; } }
     }
 }
 
 export component RunnerDialog inherits Rectangle {
     Scrim { }
     DialogFrame {
-        width: min(parent.width - 40px, 760px);
-        height: min(parent.height - 40px, 520px);
+        width: min(parent.width - 40px, 760px * Theme.grow);
+        height: min(parent.height - 40px, 520px * Theme.grow);
         title: "Run command";
         has-icon: true;
         icon: Icons.terminal;
@@ -506,23 +677,29 @@ export component RunnerDialog inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 8px;
-            cmd := Field {
+            cmd := Field { over: true;
                 horizontal-stretch: 1;
                 text: Dialogs.runner-command;
                 placeholder: "e.g. git status";
                 clearable: false;
                 init => { self.focus-input(); }
                 accepted(t) => { if !Dialogs.runner-running { Bridge.runner-run(t); } }
+                property <int> opened: FocusRequest.opened;
+                property <bool> front: Layers.runner-front;
+                changed opened => { if self.front { self.focus-input(); } }
+                changed front => { if self.front { self.focus-input(); } }
                 escape => { Bridge.runner-close(); }
             }
-            if !Dialogs.runner-running: TextButton { text: "Run"; primary: true; clicked => { Bridge.runner-run(cmd.text); } }
-            if Dialogs.runner-running: TextButton { text: "Stop"; has-icon: true; icon: Icons.stop; clicked => { Bridge.runner-stop(); } }
+            if !Dialogs.runner-running: TextButton { over: true; text: "Run"; primary: true; enabled: cmd.text != ""; clicked => { Bridge.runner-run(cmd.text); } }
+            if Dialogs.runner-running: TextButton { over: true; text: "Stop"; has-icon: true; icon: Icons.stop; clicked => { Bridge.runner-stop(); } }
         }
         Rectangle {
             vertical-stretch: 1;
             background: Theme.dark ? #0C0E10 : #1B1F24;
             border-radius: 6px * Theme.corner-scale;
             TextEdit {
+                escaped => { Bridge.runner-close(); }
+                name: "Output";
                 text: Dialogs.runner-output;
                 read-only: true;
                 font-size: 12px;

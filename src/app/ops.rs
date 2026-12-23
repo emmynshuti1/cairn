@@ -53,6 +53,13 @@ impl App {
         self.update_status(p);
     }
 
+    /// The button was let go over a row without dragging it.
+    pub fn row_let_go(&mut self, p: usize, row: usize) {
+        if p < 2 && self.ui().global::<Prefs>().get_single_click() && self.panes[p].renaming.is_none() {
+            self.row_activated(p, row);
+        }
+    }
+
     pub fn background_clicked(&mut self, p: usize) {
         self.activate_pane(p);
         self.panes[p].model.select_none();
@@ -87,9 +94,22 @@ impl App {
 
     // ---- keyboard ------------------------------------------------------------------
 
+    pub fn stop_recording(&self) {
+        let ui = self.ui();
+        let p = ui.global::<Prefs>();
+        if p.get_recording_global() || p.get_recording_index() >= 0 {
+            p.set_recording_global(false);
+            p.set_recording_index(-1);
+        }
+    }
+
     pub fn on_key(&mut self, text: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let ui = self.ui();
-        // Recording a new shortcut in Settings takes priority.
+        // Recording a new shortcut in Settings takes priority, but only there:
+        // it ends with Tab, a click elsewhere, or when the page is left.
+        if (!ctrl && !alt && (text == "\t" || text == "\u{19}")) || !matches!(self.pane().tab().location(), Location::Settings) || ui.global::<Prefs>().get_section() != 2 {
+            self.stop_recording();
+        }
         if ui.global::<Prefs>().get_recording_global() {
             if text == "\u{1b}" {
                 ui.global::<Prefs>().set_recording_global(false);
@@ -110,6 +130,11 @@ impl App {
             return true;
         }
         let Some(chord) = commands::chord_from_key(text, ctrl, shift, alt) else { return false };
+        // Whoever has the keyboard: Escape closes a menu.
+        if chord == "Escape" && ui.global::<Dialogs>().get_menu_visible() {
+            self.close_menu();
+            return true;
+        }
         if let Some(done) = self.overlay_key(text, &chord, ctrl, shift, alt) {
             return done;
         }
@@ -150,6 +175,10 @@ impl App {
         let view = self.panes[p].tab().look.view;
         let page = 15usize;
         let key = chord.rsplit('+').next().unwrap_or("");
+        if self.in_columns(p) && !ctrl && !shift && matches!(key, "Left" | "Right") {
+            if key == "Left" { self.go_up(p) } else { self.column_enter(p) }
+            return true;
+        }
         let target = match key {
             "Down" | "Up" if view == 2 => Some(cur.map(|c| model.grid_step(c, key == "Down")).unwrap_or(0)),
             "Down" => Some(cur.map(|c| (c + 1).min(len.saturating_sub(1))).unwrap_or(0)),
@@ -207,10 +236,10 @@ impl App {
                 true
             }
             "Menu" => {
-                // Context-menu key: Cairn's menu for the selection.
-                if let Some(row) = model.focused_row() {
-                    self.row_context(p, row, 420.0, 200.0);
-                }
+                // Context-menu key: the list knows where the row is.
+                let ui = self.ui();
+                let f = ui.global::<FocusRequest>();
+                f.set_menu_token(f.get_menu_token() + 1);
                 true
             }
             "Escape" => {
@@ -289,12 +318,10 @@ impl App {
             "next-tab" => self.cycle_tab(1),
             "prev-tab" => self.cycle_tab(-1),
             "toggle-split" => self.toggle_split(),
-            "switch-pane" => {
-                if self.split {
-                    self.activate_pane(1 - p);
-                    self.request_list_focus();
-                }
-            }
+            "switch-pane" => self.next_region(false),
+            "switch-pane-back" => self.next_region(true),
+            "read-aloud" => self.read_aloud(),
+            "escape-top" => self.escape_top(),
             "copy" => self.copy_to_clipboard(false),
             "cut" => self.copy_to_clipboard(true),
             "paste" => self.paste(None),
@@ -358,6 +385,9 @@ impl App {
             "preview-zoom-in" => self.preview_zoom_step(1),
             "preview-zoom-out" => self.preview_zoom_step(-1),
             "focus-list" => self.request_list_focus(),
+            "zoom-in" => self.zoom_step(1),
+            "zoom-out" => self.zoom_step(-1),
+            "zoom-reset" => self.set_zoom(100),
             "icons-bigger" => self.step_icon_size(1),
             "icons-smaller" => self.step_icon_size(-1),
             "terminal-external" => self.open_terminal(),
@@ -380,6 +410,7 @@ impl App {
             "view-details" => self.set_view(p, 0),
             "view-list" => self.set_view(p, 1),
             "view-grid" => self.set_view(p, 2),
+            "view-columns" => self.set_view(p, super::columns::VIEW),
             "calc-size" => self.calc_folder_sizes(),
             "save-workspace" => self.ask_input(InputPurpose::SaveWorkspace, "Save workspace", "Name for this set of tabs", "My workspace", "Save", -1),
             "pin" => self.pin_selection(),
@@ -555,6 +586,11 @@ impl App {
                 self.submit_job(JobSpec::new(JobKind::Delete, paths, None, ConflictPolicy::Skip));
             }
             Some(ConfirmAction::CloseWithJobs) => self.quit_now(),
+            Some(ConfirmAction::AllowInWindows) => {
+                if let Err(e) = cairn::platform::protection::open_settings() {
+                    self.error(format!("Windows Security couldn't be opened: {e}"));
+                }
+            }
             Some(ConfirmAction::InstallShell(p)) => {
                 let dir = shell::known_folder(shell::KnownFolder::Home).unwrap_or_default();
                 self.term_open(p, dir);
@@ -617,7 +653,7 @@ impl App {
                         self.record(OpKind::NewFolder, format!("Created folder \"{name}\""), vec![Effect::Created(path.clone())]);
                         self.select_after_refresh(&dir, path);
                     }
-                    Err(e) => self.error(cairn::fs::listing::describe_io_error(&e, &path)),
+                    Err(e) => self.error_in(&dir, cairn::fs::listing::describe_create_error(&e, &path)),
                 }
             }
             Some(InputPurpose::NewFile(dir)) => {
@@ -627,7 +663,7 @@ impl App {
                         self.record(OpKind::NewFile, format!("Created file \"{name}\""), vec![Effect::Created(path.clone())]);
                         self.select_after_refresh(&dir, path);
                     }
-                    Err(e) => self.error(cairn::fs::listing::describe_io_error(&e, &path)),
+                    Err(e) => self.error_in(&dir, cairn::fs::listing::describe_create_error(&e, &path)),
                 }
             }
             Some(InputPurpose::SaveWorkspace) => {
@@ -707,7 +743,13 @@ impl App {
             self.error(format!("\"{new_name}\" already exists in this folder."));
             return;
         }
-        match std::fs::rename(&from, &to) {
+        cairn::fs::watcher::let_go(&from);
+        let renamed = std::fs::rename(&from, &to);
+        if renamed.is_ok() {
+            self.follow_folders(&[(from.clone(), to.clone())]);
+        }
+        self.watch_again();
+        match renamed {
             Ok(()) => {
                 self.record(OpKind::Rename, format!("Renamed \"{old_name}\" to \"{new_name}\""), vec![Effect::Moved { from: from.clone(), to: to.clone() }]);
                 if let Some(dir) = to.parent() {
@@ -727,7 +769,7 @@ impl App {
                     self.sync_pane(p);
                 }
             }
-            Err(e) => self.error(format!("Couldn't rename \"{old_name}\": {}", cairn::fs::listing::short_error(&e))),
+            Err(e) => self.error_in(from.parent().unwrap_or(&from), format!("Couldn't rename \"{old_name}\": {}", cairn::fs::listing::short_error(&e))),
         }
     }
 
@@ -747,6 +789,7 @@ impl App {
         d.set_rename_case(0);
         d.set_rename_start(1);
         d.set_rename_visible(true);
+        self.window_opened();
         self.rename_dialog_changed();
     }
 
@@ -783,7 +826,7 @@ impl App {
             e.clone()
         } else if plan.conflicts() > 0 {
             let first = plan.items.iter().find_map(|i| i.conflict.clone()).unwrap_or_default();
-            format!("{} conflict(s): {first}", plan.conflicts())
+            format!("{}: {first}", cairn::util::plural(plan.conflicts() as u64, "conflict", "conflicts"))
         } else if plan.changes() == 0 {
             "No names change yet.".into()
         } else {
@@ -800,7 +843,12 @@ impl App {
             return;
         }
         let plan = rename::plan(&self.rename_inputs, &self.rename_options());
-        match rename::execute(&plan) {
+        let renamed = rename::execute(&plan);
+        if let Ok(applied) = &renamed {
+            self.follow_folders(applied);
+        }
+        self.watch_again();
+        match renamed {
             Ok(applied) => {
                 let n = applied.len();
                 let folders: Vec<PathBuf> = applied.iter().filter_map(|(_, t)| t.parent().map(Path::to_path_buf)).collect();
@@ -812,7 +860,10 @@ impl App {
                 }
                 self.refresh_folders(&folders);
             }
-            Err(e) => self.error(e),
+            Err(e) => {
+                let folder = self.rename_inputs.first().and_then(|i| i.path.parent()).map(Path::to_path_buf).unwrap_or_default();
+                self.error_in(&folder, e)
+            }
         }
     }
 
@@ -866,6 +917,9 @@ impl App {
             folders.push(d.clone());
         }
         self.refresh_folders(&folders);
+        let moved: Vec<(PathBuf, PathBuf)> = r.effects.iter().filter_map(|e| if let Effect::Moved { from, to } = e { Some((from.clone(), to.clone())) } else { None }).collect();
+        self.follow_folders(&moved);
+        self.watch_again();
         self.after_dups_job(&r);
         // History and feedback.
         let newest = self.latest_op;
@@ -878,6 +932,8 @@ impl App {
                 let action = rec_id.filter(|_| undoable).map(|id| ("Undo", ToastAction::Undo(id)));
                 self.toast(summary, 1, action);
             }
+            JobState::DoneWithErrors | JobState::Failed if r.blocked.is_some() => self.explain_blocked(&r.blocked.clone().unwrap_or_default()),
+            JobState::DoneWithErrors if r.failures.len() == 1 => self.toast(format!("{summary}: {}", r.failures[0].message.trim_end_matches('.')), if r.did_nothing() { 3 } else { 2 }, Some(("Try again", ToastAction::Retry(r.id)))),
             JobState::DoneWithErrors => self.toast(format!("{} — see Operations for details", summary), 2, Some(("Details", ToastAction::OpenOperations))),
             JobState::Failed => self.toast(summary, 3, Some(("Details", ToastAction::OpenOperations))),
             JobState::Cancelled => self.toast(summary, 0, None),
@@ -926,7 +982,10 @@ impl App {
                     JobState::WaitingConflict => "Waiting for your decision about a conflict".to_string(),
                     JobState::Running => p.current.clone(),
                     JobState::Done => "Finished".into(),
-                    JobState::DoneWithErrors => "Finished with problems".into(),
+                    JobState::DoneWithErrors => match &j.report {
+                        Some(r) if r.did_nothing() => format!("Nothing was changed: {}", r.failures[0].message.trim_end_matches('.')),
+                        _ => "Finished with problems".into(),
+                    },
                     JobState::Cancelled => "Cancelled".into(),
                     JobState::Failed => "Failed".into(),
                 };
@@ -948,7 +1007,7 @@ impl App {
         } else {
             format!("{n} operations running")
         };
-        ops.set_jobs(vec_model(rows));
+        ops.set_jobs(super::renew(ops.get_jobs(), rows, |j| j.id));
         ops.set_active_count(n as i32);
         ops.set_overall_progress(overall);
         ops.set_summary(summary.into());
@@ -969,6 +1028,8 @@ impl App {
 
     pub fn retry_job(&mut self, id: u64) {
         let Some(r) = self.job_views.iter().find(|j| j.progress.id == id).and_then(|j| j.report.clone()) else { return };
+        // The new attempt takes the place of this one in the list.
+        self.job_views.retain(|j| j.progress.id != id);
         // Group failed items by destination folder.
         let mut groups: Vec<(Option<PathBuf>, Vec<PathBuf>)> = Vec::new();
         for f in r.failures.iter().filter(|f| !f.source.as_os_str().is_empty()) {
@@ -1021,6 +1082,7 @@ impl App {
         d.set_conflict_remaining(if self.conflicts.len() > 1 { format!("{} waiting", self.conflicts.len()) } else { String::new() }.into());
         d.set_conflict_apply_all(false);
         d.set_conflict_visible(true);
+        self.window_opened();
     }
 
     pub fn conflict_result(&mut self, choice: i32) {
@@ -1037,6 +1099,9 @@ impl App {
         }
         ui.global::<Dialogs>().set_conflict_visible(false);
         self.show_next_conflict();
+        if self.conflicts.is_empty() {
+            self.request_list_focus();
+        }
     }
 
     // ---- history and undo ---------------------------------------------------------
@@ -1067,7 +1132,8 @@ impl App {
                 HistoryRow { id: h.id as i32, when: cairn::util::format_clock(h.time).into(), summary: h.summary.as_str().into(), undoable, undone: h.undone, note: note.into() }
             })
             .collect();
-        ui.global::<OpsData>().set_history(vec_model(rows));
+        let ops = ui.global::<OpsData>();
+        ops.set_history(super::renew(ops.get_history(), rows, |h| h.id));
     }
 
     pub fn undo_latest(&mut self) {
@@ -1101,12 +1167,6 @@ impl App {
                 return;
             }
         };
-        // Mark as undone up front so it can't be triggered twice.
-        self.db.mark_undone(id);
-        if let Some(h) = self.history.iter_mut().find(|h| h.id == id) {
-            h.undone = true;
-        }
-        self.refresh_history_rows();
         let job = plan.job.clone();
         let summary = rec.summary.clone();
         let mut folders: Vec<PathBuf> = Vec::new();
@@ -1121,12 +1181,27 @@ impl App {
                 Effect::Replaced { target, .. } => folders.extend(target.parent().map(Path::to_path_buf)),
             }
         }
+        // Undoing halfway would be worse than not at all.
+        folders.sort();
+        folders.dedup();
+        if let Some(d) = folders.iter().take(20).find(|d| cairn::fs::blocked::blocks(d)).cloned() {
+            return self.explain_blocked(&d);
+        }
+        // Mark as undone up front so it can't be triggered twice.
+        self.db.mark_undone(id);
+        if let Some(h) = self.history.iter_mut().find(|h| h.id == id) {
+            h.undone = true;
+        }
+        self.refresh_history_rows();
         std::thread::spawn(move || {
             cairn::platform::thumbs::com_init(true);
             let problems = history::run_direct(&plan);
             let back: Vec<Effect> = rec.effects.iter().filter_map(|e| if let Effect::Moved { from, to } = e { Some(Effect::Moved { from: to.clone(), to: from.clone() }) } else { None }).collect();
             post(move |app| {
                 app.follow_moves(&back);
+                let back: Vec<(PathBuf, PathBuf)> = back.into_iter().filter_map(|e| if let Effect::Moved { from, to } = e { Some((from, to)) } else { None }).collect();
+                app.follow_folders(&back);
+                app.watch_again();
                 if let Some(spec) = job {
                     app.submit_job(spec);
                 }
@@ -1145,6 +1220,7 @@ impl App {
         self.ui().global::<Dialogs>().set_toast_visible(false);
         match self.toast_action.take() {
             Some(ToastAction::Undo(id)) => self.undo(id),
+            Some(ToastAction::Command(id)) => self.run_command(id),
             Some(ToastAction::Retry(id)) => self.retry_job(id),
             Some(ToastAction::OpenOperations) => {
                 let ui = self.ui();

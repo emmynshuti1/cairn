@@ -29,6 +29,7 @@ export struct FileRow {
     cells: [string],     // text of every column after the name
     group: string,       // title of the group this row starts, if any
     group-count: int,
+    above: int,          // group titles up to this row, its own included
     tags: int,           // colour tags, one bit each
     git: int,            // see columns::GIT in Rust
     folder: string,      // containing folder (search results)
@@ -40,6 +41,7 @@ export struct FileRow {
     dimmed: bool,        // hidden or cut
     focused: bool,       // keyboard cursor
     cloud: int,          // 0 not a cloud file, 1 online-only, 2 always kept on this device
+    fresh: bool,         // has just come into the open folder
 }
 
 // A column of the details view.
@@ -53,12 +55,25 @@ export struct ColumnSpec {
     filtered: bool,
 }
 
+// A folder beside the open one in the column view.
+export struct SideEntry { name: string, path: string, category: int, is-dir: bool, dimmed: bool }
+export struct SideColumn { path: string, title: string, items: [SideEntry], current: int, note: string }
+
 // One line of the icon view; groups start on a new line.
 export struct GridLine {
     start: int,
     count: int,
     group: string,
     group-count: int,
+    above: int,          // group titles up to this line, its own included
+}
+
+// Which row lies at a height, in lists whose rows differ in height. (The
+// library's own list only estimates that, and jumps when it scrolls back.)
+export global Rows {
+    pure callback row-at(pane: int, y: length, row-h: length, head: length) -> int;
+    pure callback line-at(pane: int, y: length, tile-h: length, head: length) -> int;
+    pure callback sheet-row-at(y: float) -> int;
 }
 
 export struct PaneState {
@@ -77,7 +92,9 @@ export struct PaneState {
     files: [FileRow],
     grid-lines: [GridLine],
     columns: [ColumnSpec],
-    view: int,              // 0 details, 1 list, 2 grid
+    view: int,              // 0 details, 1 list, 2 grid, 3 columns
+    parents: [SideColumn],  // column view: the folders around this one
+    peek: SideColumn,       // and what is in the selected folder
     grouped: bool,
     total-headers: int,     // group titles in the whole list
     focus-headers: int,     // group titles down to the focused row
@@ -109,6 +126,8 @@ export struct PlaceItem {
 }
 
 export struct RecentItem {
+    thumb: image,
+    has-thumb: bool,
     name: string,
     path: string,
     folder: string,
@@ -136,6 +155,9 @@ export global HomeData {
     in property <[RecentItem]> recent;
     in property <[WorkspaceInfo]> workspaces;
     in property <string> greeting: "Welcome back";
+    in property <string> today;                  // date and what happened today
+    in property <int> hour: 2;                   // 0 night, 1 dawn, 2 day, 3 dusk
+    in property <[RecentItem]> continue-with;    // the last files, with pictures
     in property <int> recycle-count;
     in property <string> recycle-size;
 }
@@ -287,7 +309,8 @@ export struct SheetCellView {
     top: color, right: color, bottom: color, left: color,
 }
 export struct Span2 { x: float, w: float }
-export struct SheetLine { number: int, height: float, cells: [SheetCellView], rules: [Span2] }
+// top: where the row begins
+export struct SheetLine { number: int, top: float, height: float, cells: [SheetCellView], rules: [Span2] }
 export struct ColumnHead { x: float, w: float, name: string }
 
 export global PreviewData {
@@ -314,6 +337,7 @@ export global PreviewData {
     // Sheets
     in property <[ColumnHead]> columns;
     in property <float> sheet-width;
+    in property <float> sheet-height;
     in property <bool> sheet-grid: true;
     in property <[SheetLine]> sheet-lines;
     in property <[string]> sheets;
@@ -392,8 +416,8 @@ export struct PaletteItem {
     title: string,
     detail: string,
     shortcut: string,
-    id: string,
-    icon: int,     // 0 command, 1 folder, 2 workspace, 3 recent file
+    icon: int,     // see Icons.for-menu; 0 for files
+    category: int, // kind of file, -1 for commands
 }
 
 export struct MenuEntry {
@@ -404,6 +428,8 @@ export struct MenuEntry {
     separator: bool,
     danger: bool,
     dot: int,        // colour dot of a tag, 0 for none
+    icon: int,       // see Icons.for-menu, 0 for none
+    checked: bool,
 }
 
 export global Dialogs {
@@ -450,15 +476,18 @@ export global Dialogs {
     in-out property <string> palette-query;
     in property <[PaletteItem]> palette-items;
     in-out property <int> palette-selected;
+    in property <string> palette-note;
 
     // Context menu
     in property <bool> menu-visible;
     in property <[MenuEntry]> menu-entries;
+    in-out property <int> menu-current: -1;   // chosen with the keyboard
+    in property <bool> menu-columns;          // room for icons and ticks
     in property <length> menu-x;
     in property <length> menu-y;
 
     // Toast
-    in property <bool> toast-visible;
+    in-out property <bool> toast-visible;
     in property <string> toast-text;
     in property <int> toast-kind;     // 0 info, 1 success, 2 warning, 3 error
     in property <string> toast-action;
@@ -608,6 +637,9 @@ export global NewFileData {
     in-out property <int> selected;
     in-out property <string> name;
     in-out property <string> filter;
+    // Where the chosen type is in the list, when the arrow keys chose it.
+    in-out property <length> shown-at;
+    in-out property <int> shown-round;
     in-out property <bool> any-ext;
     in-out property <bool> open-after;
     in property <string> folder;
@@ -717,6 +749,9 @@ export global Prefs {
     in-out property <bool> home-recent: true;
     in-out property <bool> home-workspaces: true;
     in-out property <bool> home-tips: true;
+    in-out property <bool> home-scene: true;     // the picture at the top
+    in-out property <bool> home-continue: true;
+    in-out property <int> opening: 0;            // 0 full, 1 short, 2 none
     in-out property <bool> show-statusbar: true;
     // Opening Cairn from anywhere
     in property <bool> hotkey-supported;
@@ -753,6 +788,21 @@ export global Prefs {
     in property <string> data-dir;
     in property <string> version;
     in-out property <int> section;
+    // Accessibility
+    in-out property <int> contrast;              // 0 as the system, 1 high, 2 normal
+    in-out property <bool> reduce-motion;
+    in-out property <bool> bold-text;
+    in-out property <bool> roomy;
+    in-out property <bool> safe-colours;
+    in-out property <bool> system-text: true;    // the text size set in Windows counts too
+    in-out property <bool> single-click;
+    in-out property <int> message-time;          // 0 normal, 1 long, 2 until closed
+    in-out property <bool> speak-selection;
+    // Zoom of the whole window, in percent, and the most this screen allows
+    in-out property <int> zoom: 100;
+    in-out property <int> zoom-wanted: 100;
+    in property <int> zoom-most: 300;
+    in-out property <bool> wheel-icons;          // Ctrl+wheel over files changes the icon size
     // Toolbar buttons that can be hidden
     in-out property <bool> tb-new: true;
     in-out property <bool> tb-clipboard: true;
@@ -767,14 +817,62 @@ export global Prefs {
 
 // ---- Layout state (persisted) ---------------------------------------------
 
+// Pages that scroll as a whole and have a list in them. Turning the wheel down
+// first brings the whole list up, wherever the pointer is; then it scrolls in
+// the list. (Upwards the list goes first by itself.)
+export global PageRoll {
+    in-out property <length> l0;
+    in-out property <length> t0;
+    in-out property <length> r0;
+    in-out property <length> b0;
+    in-out property <length> rest0;      // how much of the page is still below
+    in-out property <length> l1;
+    in-out property <length> t1;
+    in-out property <length> r1;
+    in-out property <length> b1;
+    in-out property <length> rest1;
+    out property <length> delta;
+    out property <int> token0;
+    out property <int> token1;
+    public function push(x: length, y: length, d: length) -> bool {
+        if d >= 0px { return false; }
+        if rest0 > 1px && x >= l0 && x < r0 && y >= t0 && y < b0 { delta = d; token0 += 1; return true; }
+        if rest1 > 1px && x >= l1 && x < r1 && y >= t1 && y < b1 { delta = d; token1 += 1; return true; }
+        return false;
+    }
+}
+
 export global LayoutData {
     in-out property <length> sidebar-width: 232px;
     in-out property <length> preview-width: 330px;
+    in-out property <bool> preview-wide;         // most of the window for the preview
+    in-out property <bool> sidebar-rail;         // icons only
+    in-out property <bool> bar-tight;            // the command bar has no room for all buttons
+    // What the panes have and what they need (for the self-test).
+    in-out property <length> work-width;
+    in-out property <length> strip-width;
+    in-out property <length> strip-x;
+    in-out property <length> preview-shown;
+    in-out property <length> tabs-x;
+    out property <length> strip-delta;
+    out property <int> strip-token;
+    // Sideways turns of the wheel over a list: the panes move first, while
+    // there are any out of sight on that side. Returns whether they did.
+    public function push-strip(dx: length) -> bool {
+        if strip-width > work-width + 1px && ((dx < 0px && strip-x < strip-width - work-width - 1px) || (dx > 0px && strip-x > 1px)) {
+            strip-delta = dx;
+            strip-token += 1;
+            return true;
+        }
+        return false;
+    }
+    in-out property <length> window-height: 700px;
     in-out property <float> split-ratio: 0.5;
     in-out property <bool> sidebar-visible: true;
     in-out property <bool> preview-visible: false;
     // Icon size in the grid view, and how many columns fit (set by the view).
     in-out property <length> grid-icon: 72px;
+    in-out property <length> column-width: 230px;   // column view
 }
 
 // ---- Callbacks into Rust --------------------------------------------------
@@ -809,10 +907,13 @@ export global Bridge {
     // Left button pressed on a row; can-drag: the press may start a drag.
     callback row-pressed(pane: int, row: int, can-drag: bool);
     callback row-activated(pane: int, row: int);
+    callback row-let-go(pane: int, row: int);
     callback row-context(pane: int, row: int, x: length, y: length);
     callback background-context(pane: int, x: length, y: length);
     callback background-clicked(pane: int);
     callback sort-by(pane: int, column: int, add: bool);
+    callback list-width(pane: int, width: length);
+    callback column-open(pane: int, path: string, is-dir: bool);
     callback column-width(pane: int, column: int, width: length, done: bool);
     callback column-moved(pane: int, column: int, dx: length);
     callback column-fit(pane: int, column: int);
@@ -900,7 +1001,9 @@ export global Bridge {
     callback rename-dialog-changed();
     callback rename-dialog-result(ok: bool);
     callback palette-changed(text: string);
-    callback palette-run(index: int);
+    callback palette-run(index: int, show: bool);
+    callback menu-step(from: int, direction: int) -> int;
+    callback menu-letter(from: int, letter: string) -> int;
     callback palette-close();
     callback menu-run(id: string);
     callback menu-closed();
@@ -954,8 +1057,39 @@ export global Lasso {
 }
 
 // Small UI-only state used to move keyboard focus back to the file list.
+// Ctrl+wheel: an empty turn of the wheel asks whoever lies under the pointer
+// whether it zooms by itself (documents, the terminal). See src/app/zoom.rs.
+export global ZoomGate {
+    in-out property <bool> taken;
+}
+
 export global FocusRequest {
+    in-out property <string> focus-name;         // control reached with Tab
+    // 0 files, 1 terminal, 2 sidebar, 3 command bar: where F6 has put the keyboard
+    in-out property <int> region;
+    in-out property <int> region-token;
+    in-out property <int> focus-rounds;
+    public function reached(name: string) { focus-name = name; focus-rounds += 1; }
+    // Where the control with the keyboard is, and whether it lies on a page
+    // that scrolls: such pages move by `nudge`, so a control that moves along
+    // for a moment is on one. See `Follow` in motion.slint.
+    in-out property <length> nudge;
+    out property <length> at-x;
+    out property <length> at-y;
+    out property <length> at-h;
+    out property <bool> on-page;
+    public function at(x: length, y: length, h: length, page: bool) { at-x = x; at-y = y; at-h = h; on-page = page; }
+    // One of Cairn's windows opens. Closed and opened again before anything
+    // is drawn, it is still the same one and has to be told.
+    in-out property <int> opened;
+    // A list has scrolled it into its own sight; the page around the list
+    // goes by where it is now.
+    public function shifted(by: length) { at-y += by; }
+    in-out property <int> menu-token;            // context menu of the focused row
     in-out property <int> list-token;
+    // The last list-token a field of a new window already knew about: such an
+    // older request doesn't take the keyboard from that field any more.
+    in-out property <int> claimed: -1;
     in-out property <int> address-token;
     in-out property <int> address-pane;
     in-out property <int> filter-token;

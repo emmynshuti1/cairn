@@ -25,6 +25,9 @@ fn with<R>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<R, arboard::Error>)
 }
 
 pub fn set_files(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+    if crate::dry::held(format!("clipboard {} files", paths.len())) {
+        return Ok(());
+    }
     let list: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
     with(|c| c.set().file_list(&list))?;
     if let Ok(mut g) = CUT.lock() {
@@ -42,6 +45,9 @@ pub fn get_files() -> Option<(Vec<PathBuf>, bool)> {
 }
 
 pub fn set_text(text: &str) -> Result<(), String> {
+    if crate::dry::held(format!("clipboard {text}")) {
+        return Ok(());
+    }
     with(|c| c.set_text(text.to_string()))?;
     SEQUENCE.fetch_add(1, Ordering::SeqCst);
     Ok(())

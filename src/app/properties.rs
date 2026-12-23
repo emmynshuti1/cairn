@@ -207,6 +207,7 @@ impl App {
         let size: u64 = entries.iter().map(|e| e.size).sum();
         general.push(row("Size", if folders { "Calculating…".into() } else { size_text(size) }));
         if folders {
+            general.push(row("Size on disk", "Calculating…"));
             general.push(row("Contains", "Counting…"));
         }
         if !many {
@@ -220,6 +221,15 @@ impl App {
         }
         if let (false, Some(drive)) = (many, self.drives.iter().find(|d| paths::eq_ignore_case(&d.root, &one)).filter(|d| d.total > 0)) {
             general.push(row("Drive", format!("{} used, {} free of {} · {}", format_size(drive.total - drive.free), format_size(drive.free), format_size(drive.total), drive.fs)));
+        }
+        // What is read a moment later has its place already: nothing moves
+        // away from under the pointer.
+        if !many {
+            if !e.is_dir {
+                general.push(row("Opens with", "…"));
+                general.push(row("Size on disk", "…"));
+            }
+            general.push(row("Owner", "…"));
         }
         d.set_general(vec_model(general));
         d.set_details(vec_model(vec![]));
@@ -241,6 +251,7 @@ impl App {
         d.set_security(vec_model(security));
         d.set_tab(0);
         ui.global::<Overlays>().set_props_visible(true);
+        self.window_opened();
         self.load_properties(entries);
     }
 
@@ -290,7 +301,14 @@ impl App {
                     let ui = app.ui();
                     let d = ui.global::<PropsData>();
                     let mut g = super::model_vec(&d.get_general());
-                    g.extend(more);
+                    for m in more {
+                        match g.iter_mut().find(|r| r.key == m.key) {
+                            Some(r) => *r = m,
+                            None => g.push(m),
+                        }
+                    }
+                    // What couldn't be found out has nothing to show.
+                    g.retain(|r| r.value != "…");
                     d.set_general(vec_model(g));
                     d.set_details(vec_model(details));
                     d.set_blocked(origin.is_some());
@@ -338,7 +356,11 @@ impl App {
                 }
                 self.props_close();
             }
-            Err(e) => self.ui().global::<PropsData>().set_error(e.into()),
+            Err(e) => {
+                let folder = self.props.paths.first().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
+                let blocked = cairn::fs::blocked::blocks(&folder);
+                self.ui().global::<PropsData>().set_error(if blocked { format!("{}.", cairn::fs::jobs::BLOCKED) } else { e }.into());
+            }
         }
     }
 
@@ -417,7 +439,13 @@ impl App {
         }
         if rename {
             changed = true;
-            std::fs::rename(&first, &new_path).map_err(|e| format!("Couldn't rename it: {}.", cairn::fs::listing::short_error(&e)))?;
+            cairn::fs::watcher::let_go(&first);
+            let renamed = std::fs::rename(&first, &new_path);
+            if renamed.is_ok() {
+                self.follow_folders(&[(first.clone(), new_path.clone())]);
+            }
+            self.watch_again();
+            renamed.map_err(|e| format!("Couldn't rename it: {}.", cairn::fs::listing::short_error(&e)))?;
             self.record(OpKind::Rename, format!("Renamed \"{}\" to \"{name}\"", self.props.name), vec![Effect::Moved { from: first.clone(), to: new_path.clone() }]);
             if let Some(dir) = new_path.parent() {
                 self.select_after_refresh(dir, new_path.clone());

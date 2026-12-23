@@ -2,11 +2,13 @@
 // open/save dialog, new file, compress, passwords, tidy up, comparing
 // folders, Quick Look, column drop-downs and a few small ones.
 
-import { CheckBox, ComboBox, ListView, ScrollView, TextEdit } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { CheckBox, ComboBox, TextEdit } from "controls.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { TipArea } from "tooltip.slint";
-import { Glyph, IconButton, TextButton, Field, Segmented, HLine, SectionTitle, Spinner, ProgressBar, Chip } from "widgets.slint";
+import { Glyph, IconButton, TextButton, Field, Segmented, HLine, SectionTitle, Spinner, ProgressBar, Chip, Motion, TabStop } from "widgets.slint";
+import { Follow, Scroller, Layers } from "motion.slint";
 import { Overlays, ColumnMenu, PropsData, PickerData, NewFileData, TidyData, CompareData, PaneData, HomeData, Bridge, MetaRow, AttrRow, FocusRequest } from "state.slint";
 import { Scrim, DialogFrame } from "dialogs.slint";
 import { FileList } from "filelist.slint";
@@ -21,19 +23,21 @@ component InfoRow inherits HorizontalLayout {
     spacing: 12px;
     Text { text: root.info.key; color: Theme.text-muted; width: root.key-width; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
     Text { text: root.info.value; color: Theme.text; wrap: char-wrap; horizontal-stretch: 1; font-size: Theme.font-small + 0.5px; }
-    if root.copy: IconButton { icon: Icons.copy; size: 22px; glyph-size: 12px; tooltip: "Copy"; clicked => { PropsData.action("copy:" + root.info.value); } }
+    if root.copy: IconButton { over: true; icon: Icons.copy; size: 22px; glyph-size: 12px; tooltip: "Copy"; clicked => { PropsData.action("copy:" + root.info.value); } }
 }
 
 // A check box with a third state for items that differ.
 component AttrBox inherits Rectangle {
     in property <AttrRow> attr;
     callback changed-to(state: int);
-    height: 40px;
+    height: 40px * Theme.grow;
     border-radius: 6px * Theme.corner-scale;
     background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: checkbox;
     accessible-label: attr.title;
     accessible-checked: attr.state == 1;
+    accessible-action-default => { root.changed-to(root.attr.state == 1 ? 0 : 1); }
+    TabStop { over: true; name: root.attr.title; radius: root.border-radius; pressed => { root.changed-to(root.attr.state == 1 ? 0 : 1); } }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.changed-to(root.attr.state == 1 ? 0 : 1); }
@@ -80,6 +84,8 @@ component TagPicker inherits HorizontalLayout {
         accessible-role: checkbox;
         accessible-label: "Tag " + t.name;
         accessible-checked: on;
+        accessible-action-default => { PropsData.tags = PropsData.bit-toggle(PropsData.tags, t.index); }
+        TabStop { over: true; name: "Tag " + t.name; radius: 12px; pressed => { PropsData.tags = PropsData.bit-toggle(PropsData.tags, t.index); } }
         Rectangle { width: 16px; height: 16px; border-radius: 8px; background: Theme.tag-color(t.index + 1); opacity: parent.on || tt.has-hover ? 1 : 0.45; }
         tt := TipArea { tip: t.name; mouse-cursor: pointer; clicked => { PropsData.tags = PropsData.bit-toggle(PropsData.tags, t.index); } }
     }
@@ -88,26 +94,30 @@ component TagPicker inherits HorizontalLayout {
 export component PropertiesWindow inherits Rectangle {
     Scrim { dismissed => { PropsData.close(); } }
     DialogFrame {
-        width: min(parent.width - 40px, 620px);
-        height: min(parent.height - 40px, 640px);
+        width: min(parent.width - 40px, 620px * Theme.grow);
+        height: min(parent.height - 40px, 640px * Theme.grow);
         title: PropsData.title;
         has-icon: true;
         icon: PropsData.many ? Icons.copy : Icons.for-category(PropsData.category);
         icon-tint: Theme.category-color(PropsData.category);
         close => { PropsData.close(); }
-        Segmented {
+        Segmented { over: true;
             options: PropsData.many ? ["General", "Edit"] : PropsData.is-file ? ["General", "Edit", "Details", "Security", "Checksums", "In use"] : ["General", "Edit", "Details", "Security", "In use"];
-            selected <=> PropsData.tab;
+            name: "Page";
+            selected: PropsData.tab;
+            changed-to(i) => { PropsData.tab = i; }
         }
         property <int> page: PropsData.tab >= 4 && !PropsData.is-file ? PropsData.tab + 1 : PropsData.tab;
         Rectangle {
             vertical-stretch: 1;
             clip: true;
             // ---- General
-            if parent.page == 0: ScrollView {
+            if parent.page == 0: v0 := Scroller {
                 content-width: self.visible-width;
                 content-height: general.preferred-height;
+                Follow { over: true; offset <=> v0.content-y; left: v0.absolute-position.x; top: v0.absolute-position.y; wide: v0.width; tall: v0.height; all: general.preferred-height; }
                 general := VerticalLayout {
+                    y: FocusRequest.nudge;
                     width: parent.visible-width;
                     padding-right: 10px;
                     spacing: 9px;
@@ -115,7 +125,8 @@ export component PropertiesWindow inherits Rectangle {
                     if PropsData.can-rename: HorizontalLayout {
                         spacing: 12px;
                         Label { text: "Name"; width: 130px; }
-                        Field {
+                        Field { over: true;
+                            name: "Name";
                             text <=> PropsData.name;
                             clearable: false;
                             horizontal-stretch: 1;
@@ -143,16 +154,18 @@ export component PropertiesWindow inherits Rectangle {
                                 Text { text: "This file came from the internet, so some programs open it with restrictions."; color: Theme.text; wrap: word-wrap; font-size: Theme.font-small + 0.5px; }
                                 if PropsData.origin != "": Text { text: PropsData.origin; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; }
                             }
-                            TextButton { text: "Unblock"; y: (parent.height - self.height) / 2; clicked => { PropsData.action("unblock"); } }
+                            TextButton { over: true; text: "Unblock"; y: (parent.height - self.height) / 2; clicked => { PropsData.action("unblock"); } }
                         }
                     }
                 }
             }
             // ---- Edit: dates, attributes, permissions
-            if parent.page == 1: ScrollView {
+            if parent.page == 1: v1 := Scroller {
                 content-width: self.visible-width;
                 content-height: edit.preferred-height;
+                Follow { over: true; offset <=> v1.content-y; left: v1.absolute-position.x; top: v1.absolute-position.y; wide: v1.width; tall: v1.height; all: edit.preferred-height; }
                 edit := VerticalLayout {
+                    y: FocusRequest.nudge;
                     width: parent.visible-width;
                     padding-right: 10px;
                     spacing: 9px;
@@ -162,18 +175,18 @@ export component PropertiesWindow inherits Rectangle {
                     HorizontalLayout {
                         spacing: 12px;
                         Label { text: "Modified"; width: 130px; }
-                        Field { text <=> PropsData.modified; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
-                        TextButton { text: "Now"; clicked => { PropsData.action("now"); } }
+                        Field { over: true; name: "Modified"; text <=> PropsData.modified; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
+                        TextButton { over: true; text: "Now"; clicked => { PropsData.action("now"); } }
                     }
                     if PropsData.can-set-created: HorizontalLayout {
                         spacing: 12px;
                         Label { text: "Created"; width: 130px; }
-                        Field { text <=> PropsData.created; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
+                        Field { over: true; name: "Created"; text <=> PropsData.created; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
                     }
                     HorizontalLayout {
                         spacing: 12px;
                         Label { text: "Accessed"; width: 130px; }
-                        Field { text <=> PropsData.accessed; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
+                        Field { over: true; name: "Accessed"; text <=> PropsData.accessed; clearable: false; placeholder: "2026-12-18 14:30"; horizontal-stretch: 1; escape => { PropsData.close(); } }
                     }
                     Rectangle { height: 4px; }
                     SectionTitle { text: "ATTRIBUTES"; }
@@ -183,18 +196,19 @@ export component PropertiesWindow inherits Rectangle {
                         SectionTitle { text: "PERMISSIONS   " + PropsData.mode-text(PropsData.mode); }
                         for who[w] in ["Owner", "Group", "Everyone else"]: HorizontalLayout {
                             spacing: 16px;
-                            height: 28px;
+                            height: 28px * Theme.grow;
                             Label { text: who; width: 130px; }
-                            for right[r] in ["Read", "Write", "Execute"]: CheckBox {
+                            for right[r] in ["Read", "Write", "Execute"]: CheckBox { over: true;
                                 property <int> bit: (2 - w) * 3 + (2 - r);
                                 text: right;
+                                bound: true;
                                 checked: PropsData.bit-set(PropsData.mode, self.bit);
                                 toggled => { PropsData.mode = PropsData.bit-toggle(PropsData.mode, self.bit); }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
                     }
-                    if PropsData.is-dir: CheckBox {
+                    if PropsData.is-dir: CheckBox { over: true;
                         text: "Also change everything inside the folder";
                         checked <=> PropsData.apply-inside;
                     }
@@ -203,7 +217,7 @@ export component PropertiesWindow inherits Rectangle {
             // ---- Details
             if parent.page == 2: VerticalLayout {
                 if PropsData.details.length == 0: HorizontalLayout { alignment: center; Spinner { size: 20px; y: 20px; } }
-                if PropsData.details.length > 0: ScrollView {
+                if PropsData.details.length > 0: Scroller {
                     content-width: self.visible-width;
                     content-height: det.preferred-height;
                     det := VerticalLayout {
@@ -219,7 +233,7 @@ export component PropertiesWindow inherits Rectangle {
             if parent.page == 3: VerticalLayout {
                 spacing: 8px;
                 Text { text: "Who may do what with this item. Windows Properties can change it."; visible: !PropsData.has-mode; height: PropsData.has-mode ? 0px : self.preferred-height; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
-                ScrollView {
+                Scroller {
                     content-width: self.visible-width;
                     content-height: sec.preferred-height;
                     sec := VerticalLayout {
@@ -236,11 +250,12 @@ export component PropertiesWindow inherits Rectangle {
                 spacing: 10px;
                 alignment: start;
                 Text { text: "Checksums are fingerprints of the content. Compare them with the ones on a download page to be sure that a file arrived unchanged."; color: Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
-                if PropsData.checksums.length == 0 && PropsData.checksum-progress < 0: HorizontalLayout { alignment: start; TextButton { text: "Calculate"; primary: true; clicked => { PropsData.action("checksums"); } } }
+                if PropsData.checksums.length == 0 && PropsData.checksum-progress < 0: HorizontalLayout { alignment: start; TextButton { over: true; text: "Calculate"; primary: true; clicked => { PropsData.action("checksums"); } } }
                 if PropsData.checksum-progress >= 0: ProgressBar { value: PropsData.checksum-progress; }
                 for r in PropsData.checksums: InfoRow { info: r; key-width: 80px; copy: true; }
-                if PropsData.checksums.length > 0: Field {
+                if PropsData.checksums.length > 0: Field { over: true;
                     placeholder: "Paste a checksum to compare";
+                    name: "Expected checksum";
                     text <=> PropsData.expected;
                     edited => { PropsData.action("compare"); }
                     escape => { PropsData.close(); }
@@ -256,7 +271,7 @@ export component PropertiesWindow inherits Rectangle {
                 spacing: 10px;
                 alignment: start;
                 Text { text: "Programs that have this open can keep it from being renamed, moved or deleted."; color: Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
-                HorizontalLayout { alignment: start; TextButton { text: PropsData.users-note == "" && PropsData.users.length == 0 ? "Find out" : "Look again"; primary: PropsData.users.length == 0; clicked => { PropsData.action("users"); } } }
+                HorizontalLayout { alignment: start; TextButton { over: true; text: PropsData.users-note == "" && PropsData.users.length == 0 ? "Find out" : "Look again"; primary: PropsData.users.length == 0; clicked => { PropsData.action("users"); } } }
                 if PropsData.users-note != "": Text { text: PropsData.users-note; color: Theme.text; }
                 for r in PropsData.users: InfoRow { info: r; key-width: 240px; }
             }
@@ -264,11 +279,11 @@ export component PropertiesWindow inherits Rectangle {
         if PropsData.error != "": Text { text: PropsData.error; color: Theme.danger; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 8px;
-            if !PropsData.many: TextButton { text: "System properties…"; clicked => { PropsData.action("native"); } }
-            if PropsData.is-file: TextButton { text: "Open with…"; clicked => { PropsData.action("open-with"); } }
+            if !PropsData.many: TextButton { over: true; text: "System properties…"; clicked => { PropsData.action("native"); } }
+            if PropsData.is-file: TextButton { over: true; text: "Open with…"; clicked => { PropsData.action("open-with"); } }
             Rectangle { horizontal-stretch: 1; }
-            TextButton { text: "Cancel"; clicked => { PropsData.close(); } }
-            TextButton { text: "Save"; primary: true; clicked => { PropsData.apply(); } }
+            TextButton { over: true; text: "Cancel"; clicked => { PropsData.close(); } }
+            TextButton { over: true; text: "Save"; primary: true; clicked => { PropsData.apply(); } }
         }
     }
 }
@@ -283,6 +298,8 @@ component PlaceButton inherits Rectangle {
     background: PaneData.picker.path == path ? Theme.selection : pt.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: label;
+    accessible-action-default => { Bridge.navigate(2, root.path); }
+    TabStop { over: true; name: root.label; radius: root.border-radius; pressed => { Bridge.navigate(2, root.path); } }
     pt := TipArea { tip: root.path; mouse-cursor: pointer; clicked => { Bridge.navigate(2, root.path); } }
     HorizontalLayout {
         padding-left: 10px;
@@ -305,15 +322,15 @@ export component PickerWindow inherits Rectangle {
         HorizontalLayout {
             spacing: 4px;
             z: 5;
-            IconButton { icon: Icons.back; tooltip: "Back (Alt+Left)"; enabled: PaneData.picker.can-back; clicked => { Bridge.go-back(2); } }
-            IconButton { icon: Icons.forward; tooltip: "Forward (Alt+Right)"; enabled: PaneData.picker.can-forward; clicked => { Bridge.go-forward(2); } }
-            IconButton { icon: Icons.up; tooltip: "Up one level (Alt+Up)"; enabled: PaneData.picker.can-up; clicked => { Bridge.go-up(2); } }
+            IconButton { over: true; icon: Icons.back; tooltip: "Back (Alt+Left)"; enabled: PaneData.picker.can-back; clicked => { Bridge.go-back(2); } }
+            IconButton { over: true; icon: Icons.forward; tooltip: "Forward (Alt+Right)"; enabled: PaneData.picker.can-forward; clicked => { Bridge.go-forward(2); } }
+            IconButton { over: true; icon: Icons.up; tooltip: "Up one level (Alt+Up)"; enabled: PaneData.picker.can-up; clicked => { Bridge.go-up(2); } }
             Rectangle { width: 2px; }
             AddressBar { state: PaneData.picker; pane: 2; horizontal-stretch: 3; }
             Rectangle { width: 4px; }
             FilterBox { state: PaneData.picker; pane: 2; horizontal-stretch: 1; min-width: 120px; max-width: 240px; }
-            IconButton { icon: Icons.folder-plus; tooltip: "New folder"; clicked => { PickerData.action("new-folder"); } }
-            IconButton { icon: PaneData.picker.view == 0 ? Icons.details : PaneData.picker.view == 1 ? Icons.list : Icons.grid; tooltip: "Change the view"; clicked => { PickerData.action("view"); } }
+            IconButton { over: true; icon: Icons.folder-plus; tooltip: "New folder"; clicked => { PickerData.action("new-folder"); } }
+            IconButton { over: true; icon: PaneData.picker.view == 0 ? Icons.details : PaneData.picker.view == 1 ? Icons.list : Icons.grid; tooltip: "Change the view"; clicked => { PickerData.action("view"); } }
         }
         HorizontalLayout {
             vertical-stretch: 1;
@@ -323,10 +340,12 @@ export component PickerWindow inherits Rectangle {
                 background: Theme.surface-alt;
                 border-radius: Theme.radius;
                 clip: true;
-                ScrollView {
+                v2 := Scroller {
                     content-width: self.visible-width;
                     content-height: places.preferred-height;
+                    Follow { over: true; offset <=> v2.content-y; left: v2.absolute-position.x; top: v2.absolute-position.y; wide: v2.width; tall: v2.height; all: places.preferred-height; }
                     places := VerticalLayout {
+                        y: FocusRequest.nudge;
                         width: parent.visible-width;
                         padding: 6px;
                         spacing: 1px;
@@ -358,7 +377,8 @@ export component PickerWindow inherits Rectangle {
         if !PickerData.folders-only: HorizontalLayout {
             spacing: 10px;
             Label { text: PickerData.saving ? "Save as" : "File name"; width: 70px; }
-            Field {
+            Field { over: true;
+                name: "File name";
                 text <=> PickerData.name;
                 clearable: false;
                 horizontal-stretch: 1;
@@ -369,11 +389,15 @@ export component PickerWindow inherits Rectangle {
                         self.set-selection(0, PickerData.name-select);
                     }
                 }
+                property <int> opened: FocusRequest.opened;
+                property <bool> front: Layers.overlay-front && PickerData.saving && !Overlays.password-visible;
+                changed opened => { if self.front { self.focus-input(); self.set-selection(0, PickerData.name-select); } }
+                changed front => { if self.front { self.focus-input(); } }
                 edited => { PickerData.action("edited"); }
                 accepted => { PickerData.action("ok"); }
                 escape => { PickerData.action("cancel"); }
             }
-            ComboBox {
+            ComboBox { over: true;
                 width: 230px;
                 model: PickerData.types;
                 current-index <=> PickerData.type-index;
@@ -390,8 +414,8 @@ export component PickerWindow inherits Rectangle {
                 wrap: word-wrap;
                 horizontal-stretch: 1;
             }
-            TextButton { text: "Cancel"; clicked => { PickerData.action("cancel"); } }
-            TextButton { text: PickerData.ok; primary: true; clicked => { PickerData.action("ok"); } }
+            TextButton { over: true; text: "Cancel"; clicked => { PickerData.action("cancel"); } }
+            TextButton { over: true; text: PickerData.ok; primary: true; clicked => { PickerData.action("ok"); } }
         }
     }
 }
@@ -399,8 +423,8 @@ export component PickerWindow inherits Rectangle {
 export component NewFileWindow inherits Rectangle {
     Scrim { dismissed => { NewFileData.action("cancel"); } }
     DialogFrame {
-        width: min(parent.width - 40px, 560px);
-        height: min(parent.height - 40px, 590px);
+        width: min(parent.width - 40px, 560px * Theme.grow);
+        height: min(parent.height - (parent.height < 400px ? 14px : 40px), 590px * Theme.grow);
         title: "New file";
         has-icon: true;
         icon: Icons.file-plus;
@@ -409,13 +433,23 @@ export component NewFileWindow inherits Rectangle {
             vertical-stretch: 0;
             spacing: 5px;
             Label { text: "Name"; }
-            Field {
+            Field { over: true;
+                name: "Name";
                 text <=> NewFileData.name;
                 clearable: false;
                 init => { self.focus-input(); }
                 edited => { NewFileData.action("changed"); }
+                property <int> opened: FocusRequest.opened;
+                property <bool> front: Layers.overlay-front;
+                changed opened => { if self.front { self.focus-input(); } }
+                changed front => { if self.front { self.focus-input(); } }
                 accepted => { NewFileData.action("ok"); }
                 escape => { NewFileData.action("cancel"); }
+                key(e) => {
+                    if e.text == Key.DownArrow { NewFileData.action("next"); return accept; }
+                    if e.text == Key.UpArrow { NewFileData.action("previous"); return accept; }
+                    return reject;
+                }
             }
         }
         VerticalLayout {
@@ -423,30 +457,45 @@ export component NewFileWindow inherits Rectangle {
             spacing: 5px;
             HorizontalLayout {
                 Label { text: "Type"; horizontal-stretch: 1; }
-                find := Field { width: 190px; height: 26px; has-icon: true; icon: Icons.search; placeholder: "Find a type"; text <=> NewFileData.filter; font-size: Theme.font-small + 0.5px; escape => { NewFileData.action("cancel"); } }
+                find := Field { over: true; width: 190px; height: 26px; has-icon: true; icon: Icons.search; placeholder: "Find a type"; text <=> NewFileData.filter; font-size: Theme.font-small + 0.5px; accepted => { NewFileData.action("ok"); } escape => { NewFileData.action("cancel"); }
+                    key(e) => {
+                    if e.text == Key.DownArrow { NewFileData.action("next"); return accept; }
+                    if e.text == Key.UpArrow { NewFileData.action("previous"); return accept; }
+                    return reject;
+                } }
             }
             Rectangle {
                 vertical-stretch: 1;
                 background: Theme.surface-alt;
                 border-radius: Theme.radius;
                 clip: true;
-                ListView {
+                kinds := Scroller {
+                    content-width: self.visible-width;
+                    content-height: kinds-list.preferred-height;
+                    property <int> round: NewFileData.shown-round;
+                    changed round => {
+                        if NewFileData.shown-at < 26px * Theme.grow - self.content-y { self.content-y = min(0px, 26px * Theme.grow - NewFileData.shown-at); }
+                        else if NewFileData.shown-at + 30px * Theme.grow > self.height - self.content-y { self.content-y = self.height - NewFileData.shown-at - 30px * Theme.grow; }
+                    }
+                    kinds-list := VerticalLayout {
+                    width: kinds.visible-width;
                     for t[i] in NewFileData.types: line := Rectangle {
                         property <bool> hit: NewFileData.hit(NewFileData.filter, t.label + " " + t.ext + " " + t.group);
                         property <bool> first: NewFileData.filter == "" && (i == 0 || NewFileData.types[i - 1].group != t.group);
-                        height: hit ? (first ? 56px : 30px) : 0px;
+                        height: hit ? (first ? 56px : 30px) * Theme.grow : 0px;
                         visible: hit;
                         if line.first: SectionTitle { x: 12px; y: 8px; text: t.group; }
                         Rectangle {
                             x: 4px;
-                            y: parent.height - 30px;
+                            y: parent.height - self.height;
                             width: parent.width - 8px;
-                            height: 30px;
+                            height: 30px * Theme.grow;
                             border-radius: 5px * Theme.corner-scale;
                             background: NewFileData.selected == i ? Theme.selection : row.has-hover ? Theme.hover : transparent;
                             accessible-role: list-item;
                             accessible-label: t.label;
                             accessible-item-selected: NewFileData.selected == i;
+                            accessible-action-default => { NewFileData.selected = i; NewFileData.action("changed"); }
                             row := TouchArea {
                                 clicked => { NewFileData.selected = i; NewFileData.action("changed"); }
                                 double-clicked => { NewFileData.selected = i; NewFileData.action("changed"); NewFileData.action("ok"); }
@@ -461,16 +510,17 @@ export component NewFileWindow inherits Rectangle {
                             }
                         }
                     }
+                    }
                 }
             }
         }
         HorizontalLayout {
             spacing: 18px;
             alignment: start;
-            CheckBox { text: "Open it afterwards"; checked <=> NewFileData.open-after; }
-            CheckBox { text: "Use the name exactly as typed"; checked <=> NewFileData.any-ext; toggled => { NewFileData.action("changed"); } }
+            CheckBox { over: true; text: "Open it afterwards"; checked <=> NewFileData.open-after; }
+            CheckBox { over: true; text: "Use the name exactly as typed"; checked <=> NewFileData.any-ext; toggled => { NewFileData.action("changed"); } }
         }
-        Text {
+        if NewFileData.error != "" || root.height > 400px: Text {
             text: NewFileData.error != "" ? NewFileData.error : "Creates \"" + NewFileData.result + "\" in " + NewFileData.folder;
             color: NewFileData.error != "" ? Theme.danger : Theme.text-muted;
             font-size: Theme.font-small + 0.5px;
@@ -479,8 +529,8 @@ export component NewFileWindow inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { NewFileData.action("cancel"); } }
-            TextButton { text: "Create"; primary: true; enabled: NewFileData.error == ""; clicked => { NewFileData.action("ok"); } }
+            TextButton { over: true; text: "Cancel"; clicked => { NewFileData.action("cancel"); } }
+            TextButton { over: true; text: "Create"; primary: true; enabled: NewFileData.error == ""; clicked => { NewFileData.action("ok"); } }
         }
     }
 }
@@ -488,7 +538,7 @@ export component NewFileWindow inherits Rectangle {
 export component PackWindow inherits Rectangle {
     Scrim { }
     DialogFrame {
-        width: min(parent.width - 40px, 480px);
+        width: min(parent.width - 40px, 480px * Theme.grow);
         height: self.preferred-height;
         title: "Compress " + Overlays.pack-what;
         has-icon: true;
@@ -497,11 +547,16 @@ export component PackWindow inherits Rectangle {
         VerticalLayout {
             spacing: 5px;
             Label { text: "Name of the archive"; }
-            Field {
+            Field { over: true;
+                name: "Name of the archive";
                 text <=> Overlays.pack-name;
                 clearable: false;
                 init => { self.focus-input(); }
                 edited => { Overlays.pack-changed(); }
+                property <int> opened: FocusRequest.opened;
+                property <bool> front: Layers.overlay-front && !Overlays.password-visible;
+                changed opened => { if self.front { self.focus-input(); } }
+                changed front => { if self.front { self.focus-input(); } }
                 accepted => { if Overlays.pack-error == "" { Overlays.pack-result(true); } }
                 escape => { Overlays.pack-result(false); }
             }
@@ -509,7 +564,8 @@ export component PackWindow inherits Rectangle {
         VerticalLayout {
             spacing: 5px;
             Label { text: "Format"; }
-            ComboBox {
+            ComboBox { over: true;
+                name: "Format";
                 model: ["ZIP — opens everywhere", "7z — smallest files", "TAR.GZ — for Linux and macOS", "TAR.XZ — small, for Linux", "TAR.BZ2", "TAR — not compressed"];
                 current-index <=> Overlays.pack-format;
                 selected => { Overlays.pack-changed(); }
@@ -518,7 +574,7 @@ export component PackWindow inherits Rectangle {
         if Overlays.pack-can-lock: VerticalLayout {
             spacing: 5px;
             Label { text: "Password (optional, AES-256)"; }
-            Field {
+            Field { over: true;
                 text <=> Overlays.pack-password;
                 password: true;
                 placeholder: "Leave empty for no protection";
@@ -530,8 +586,8 @@ export component PackWindow inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { Overlays.pack-result(false); } }
-            TextButton { text: "Compress"; primary: true; enabled: Overlays.pack-error == ""; clicked => { Overlays.pack-result(true); } }
+            TextButton { over: true; text: "Cancel"; clicked => { Overlays.pack-result(false); } }
+            TextButton { over: true; text: "Compress"; primary: true; enabled: Overlays.pack-error == ""; clicked => { Overlays.pack-result(true); } }
         }
     }
 }
@@ -539,49 +595,55 @@ export component PackWindow inherits Rectangle {
 export component PasswordWindow inherits Rectangle {
     Scrim { }
     DialogFrame {
-        width: min(parent.width - 40px, 420px);
+        width: min(parent.width - 40px, 420px * Theme.grow);
         height: self.preferred-height;
         title: "Password needed";
         has-icon: true;
         icon: Icons.shield;
         close => { Overlays.password-result(false, ""); }
         Text { text: "\"" + Overlays.password-name + "\" is protected. Cairn keeps the password only until you close it."; color: Theme.text; wrap: word-wrap; }
-        pw := Field {
+        pw := Field { over: true;
             password: true;
             placeholder: "Password";
             init => { self.focus-input(); }
             accepted(t) => { Overlays.password-result(true, t); }
+            property <int> opened: FocusRequest.opened;
+            property <bool> front: Layers.overlay-front;
+            changed opened => { if self.front { self.text = ""; self.focus-input(); } }
+            changed front => { if self.front { self.focus-input(); } }
             escape => { Overlays.password-result(false, ""); }
         }
         if Overlays.password-error != "": Text { text: Overlays.password-error; color: Theme.danger; font-size: Theme.font-small + 0.5px; }
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { Overlays.password-result(false, ""); } }
-            TextButton { text: "Open"; primary: true; enabled: pw.text != ""; clicked => { Overlays.password-result(true, pw.text); } }
+            TextButton { over: true; text: "Cancel"; clicked => { Overlays.password-result(false, ""); } }
+            TextButton { over: true; text: "Open"; primary: true; enabled: pw.text != ""; clicked => { Overlays.password-result(true, pw.text); } }
         }
     }
 }
 
 export component TidyWindow inherits Rectangle {
+    property <bool> narrow: self.width < 600px * Theme.grow;
     Scrim { dismissed => { TidyData.action("cancel"); } }
     DialogFrame {
-        width: min(parent.width - 40px, 600px);
-        height: min(parent.height - 40px, 560px);
+        width: min(parent.width - 40px, 600px * Theme.grow);
+        height: min(parent.height - 40px, 560px * Theme.grow);
         title: "Tidy up \"" + TidyData.folder + "\"";
         has-icon: true;
         icon: Icons.sort;
         close => { TidyData.action("cancel"); }
         HorizontalLayout {
             spacing: 12px;
-            Label { text: "Make folders by"; }
-            ComboBox {
+            if !root.narrow: Label { text: "Make folders by"; }
+            ComboBox { over: true;
+                name: "Make folders by";
                 width: 190px;
                 model: TidyData.ways;
                 current-index <=> TidyData.way;
                 selected => { TidyData.action("changed"); }
             }
-            CheckBox { text: "Leave files from the last 7 days"; checked <=> TidyData.keep-recent; toggled => { TidyData.action("changed"); } }
+            CheckBox { over: true; text: root.narrow ? "Leave the last 7 days" : "Leave files from the last 7 days"; checked <=> TidyData.keep-recent; toggled => { TidyData.action("changed"); } }
         }
         Rectangle {
             vertical-stretch: 1;
@@ -590,7 +652,7 @@ export component TidyWindow inherits Rectangle {
             clip: true;
             ListView {
                 for r in TidyData.rows: HorizontalLayout {
-                    height: 48px;
+                    height: 48px * Theme.grow;
                     padding-left: 12px;
                     padding-right: 12px;
                     spacing: 12px;
@@ -609,8 +671,8 @@ export component TidyWindow inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { TidyData.action("cancel"); } }
-            TextButton { text: "Tidy up"; primary: true; enabled: TidyData.count > 0; clicked => { TidyData.action("ok"); } }
+            TextButton { over: true; text: "Cancel"; clicked => { TidyData.action("cancel"); } }
+            TextButton { over: true; text: "Tidy up"; primary: true; enabled: TidyData.count > 0; clicked => { TidyData.action("ok"); } }
         }
     }
 }
@@ -620,9 +682,10 @@ export component CompareWindow inherits Rectangle {
         return d == 1 ? "only left" : d == 2 ? "only right" : d == 3 ? "left is newer" : d == 4 ? "right is newer" : d == 5 ? "different" : "same";
     }
     Scrim { dismissed => { CompareData.action("close"); } }
+    property <bool> narrow: self.width < 820px * Theme.grow;
     DialogFrame {
-        width: min(parent.width - 40px, 980px);
-        height: min(parent.height - 40px, 680px);
+        width: min(parent.width - 40px, 980px * Theme.grow);
+        height: min(parent.height - 40px, 680px * Theme.grow);
         title: "Compare folders";
         has-icon: true;
         icon: Icons.split;
@@ -635,15 +698,16 @@ export component CompareWindow inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 12px;
-            Segmented {
-                options: ["Differences", "Only left", "Only right", "Changed", "Same"];
-                selected <=> CompareData.tab;
-                changed-to => { CompareData.action("tab"); }
+            Segmented { over: true;
+                options: root.narrow ? ["All", "Left", "Right", "Changed", "Same"] : ["Differences", "Only left", "Only right", "Changed", "Same"];
+                name: "What to show";
+                selected: CompareData.tab;
+                changed-to(i) => { CompareData.tab = i; CompareData.action("tab"); }
             }
-            CheckBox { text: "Compare contents, not only size and date"; checked <=> CompareData.deep; toggled => { CompareData.action("again"); } }
+            CheckBox { over: true; text: root.narrow ? "By contents" : "Compare contents, not only size and date"; checked <=> CompareData.deep; toggled => { CompareData.action("again"); } }
             Rectangle { horizontal-stretch: 1; }
             if CompareData.running: Spinner { size: 16px; y: (parent.height - self.height) / 2; }
-            IconButton { icon: Icons.refresh; tooltip: "Compare again"; clicked => { CompareData.action("again"); } }
+            IconButton { over: true; icon: Icons.refresh; tooltip: "Compare again"; clicked => { CompareData.action("again"); } }
         }
         Rectangle {
             vertical-stretch: 1;
@@ -652,15 +716,15 @@ export component CompareWindow inherits Rectangle {
             clip: true;
             ListView {
                 for r in CompareData.rows: HorizontalLayout {
-                    height: 32px;
+                    height: 32px * Theme.grow;
                     padding-left: 12px;
                     padding-right: 12px;
                     spacing: 12px;
                     Glyph { source: r.is-dir ? Icons.folder-fill : Icons.file; tint: r.is-dir ? Theme.category-color(0) : Theme.text-muted; y: (parent.height - self.height) / 2; }
                     Text { text: r.name; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                    Text { text: r.left; color: r.diff == 2 ? Theme.text-faint : r.diff == 4 ? Theme.text-muted : Theme.text; width: 190px; font-size: Theme.font-small; overflow: elide; vertical-alignment: center; }
-                    Text { text: root.word(r.diff); color: r.diff == 5 ? Theme.danger : r.diff == 0 ? Theme.text-faint : Theme.accent; width: 100px; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
-                    Text { text: r.right; color: r.diff == 1 ? Theme.text-faint : r.diff == 3 ? Theme.text-muted : Theme.text; width: 190px; font-size: Theme.font-small; overflow: elide; vertical-alignment: center; }
+                    Text { text: r.left; color: r.diff == 2 ? Theme.text-faint : r.diff == 4 ? Theme.text-muted : Theme.text; width: root.narrow ? 112px : 190px; font-size: Theme.font-small; overflow: elide; vertical-alignment: center; }
+                    Text { text: root.word(r.diff); color: r.diff == 5 ? Theme.danger : r.diff == 0 ? Theme.text-faint : Theme.accent; width: root.narrow ? 78px : 100px; overflow: elide; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: r.right; color: r.diff == 1 ? Theme.text-faint : r.diff == 3 ? Theme.text-muted : Theme.text; width: root.narrow ? 112px : 190px; font-size: Theme.font-small; overflow: elide; vertical-alignment: center; }
                 }
             }
         }
@@ -668,12 +732,12 @@ export component CompareWindow inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             property <bool> ready: !CompareData.running && !CompareData.identical;
-            TextButton { text: "Update the right  →"; primary: true; enabled: parent.ready; clicked => { CompareData.action("update-right"); } }
-            TextButton { text: "←  Update the left"; enabled: parent.ready; clicked => { CompareData.action("update-left"); } }
-            TextButton { text: "Both ways"; enabled: parent.ready; clicked => { CompareData.action("both"); } }
-            TextButton { text: "Make the right equal…"; enabled: parent.ready; clicked => { CompareData.action("mirror"); } }
+            TextButton { over: true; say: "Update the right"; text: root.narrow ? "→" : "Update the right  →"; primary: true; enabled: parent.ready; clicked => { CompareData.action("update-right"); } }
+            TextButton { over: true; say: "Update the left"; text: root.narrow ? "←" : "←  Update the left"; enabled: parent.ready; clicked => { CompareData.action("update-left"); } }
+            TextButton { over: true; text: "Both ways"; enabled: parent.ready; clicked => { CompareData.action("both"); } }
+            TextButton { over: true; text: root.narrow ? "Make equal…" : "Make the right equal…"; enabled: parent.ready; clicked => { CompareData.action("mirror"); } }
             Rectangle { horizontal-stretch: 1; }
-            TextButton { text: "Close"; clicked => { CompareData.action("close"); } }
+            if !root.narrow: TextButton { over: true; text: "Close"; clicked => { CompareData.action("close"); } }
         }
     }
 }
@@ -681,8 +745,13 @@ export component CompareWindow inherits Rectangle {
 export component QuickLook inherits Rectangle {
     Scrim { background: #000000B0; dismissed => { Bridge.command("quick-look"); } }
     Rectangle {
-        width: min(parent.width - 80px, 1200px);
-        height: parent.height - 70px;
+        // Grows out of the middle.
+        property <float> t: Motion.on ? 0 : 1;
+        animate t { duration: Motion.normal; easing: Motion.settle; }
+        init => { self.t = 1; }
+        opacity: min(1, t * 1.8);
+        width: min(parent.width - 80px, 1200px) * (0.90 + 0.10 * t);
+        height: (parent.height - 70px) * (0.90 + 0.10 * t);
         background: Theme.surface;
         border-radius: Theme.radius-large;
         border-width: 1px;
@@ -691,7 +760,7 @@ export component QuickLook inherits Rectangle {
         drop-shadow-color: Theme.shadow;
         clip: true;
         TouchArea { }
-        PreviewPane { width: parent.width; height: parent.height; }
+        PreviewPane { width: parent.width; height: parent.height; large: true; }
     }
     Text { y: parent.height - 28px; text: "Arrow keys: next file   ·   Enter: open   ·   Space or Esc: close"; color: #FFFFFFB0; font-size: Theme.font-small; }
 }
@@ -700,7 +769,7 @@ export component SmallWindows inherits Rectangle {
     if Overlays.locks-visible: Rectangle {
         Scrim { dismissed => { Overlays.escape(); } }
         DialogFrame {
-            width: min(parent.width - 40px, 520px);
+            width: min(parent.width - 40px, 520px * Theme.grow);
             height: self.preferred-height;
             title: Overlays.locks-title;
             has-icon: true;
@@ -709,50 +778,71 @@ export component SmallWindows inherits Rectangle {
             Text { text: Overlays.locks-note; color: Theme.text; wrap: word-wrap; }
             for r in Overlays.locks: HorizontalLayout {
                 spacing: 10px;
-                height: 34px;
+                height: 34px * Theme.grow;
                 Glyph { source: Icons.app; tint: Theme.accent; y: (parent.height - self.height) / 2; }
                 Text { text: r.key; color: Theme.text; font-weight: 600; vertical-alignment: center; }
                 Text { text: r.value; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
             }
-            HorizontalLayout { alignment: end; TextButton { text: "Close"; primary: true; clicked => { Overlays.escape(); } } }
+            HorizontalLayout { alignment: end; TextButton { over: true; text: "Close"; primary: true; clicked => { Overlays.escape(); } } }
         }
     }
     if Overlays.note-visible: Rectangle {
         Scrim { }
         DialogFrame {
-            width: min(parent.width - 40px, 520px);
-            height: 330px;
+            width: min(parent.width - 40px, 520px * Theme.grow);
+            height: min(parent.height - 10px, 330px * Theme.grow);
             title: "Note for \"" + Overlays.note-folder + "\"";
             has-icon: true;
             icon: Icons.documents;
             close => { Overlays.note-result(false, ""); }
             Label { text: "Shown above the folder's files. Only Cairn sees it; nothing is written into the folder."; }
-            note := TextEdit { text: Overlays.note-text; vertical-stretch: 1; wrap: word-wrap; init => { self.focus(); } }
+            note := TextEdit {
+                // What was typed isn't lost: "Cancel" is there for that.
+                escaped => { Overlays.note-result(note.text != Overlays.note-text, note.text); }
+                name: "Note"; text: Overlays.note-text; vertical-stretch: 1; wrap: word-wrap; init => { FocusRequest.claimed = FocusRequest.list-token; self.focus(); }
+                property <bool> front: Layers.overlay-front;
+                changed front => { if self.front { FocusRequest.claimed = FocusRequest.list-token; self.focus(); } } }
             HorizontalLayout {
                 spacing: 8px;
-                if Overlays.note-text != "": TextButton { text: "Delete note"; clicked => { Overlays.note-result(true, ""); } }
+                if Overlays.note-text != "": TextButton { over: true; text: "Delete note"; clicked => { Overlays.note-result(true, ""); } }
                 Rectangle { horizontal-stretch: 1; }
-                TextButton { text: "Cancel"; clicked => { Overlays.note-result(false, ""); } }
-                TextButton { text: "Save"; primary: true; clicked => { Overlays.note-result(true, note.text); } }
+                TextButton { over: true; text: "Cancel"; clicked => { Overlays.note-result(false, ""); } }
+                TextButton { over: true; text: "Save"; primary: true; clicked => { Overlays.note-result(true, note.text); } }
             }
         }
     }
     if Overlays.tagnames-visible: Rectangle {
         Scrim { dismissed => { Overlays.escape(); } }
         DialogFrame {
-            width: min(parent.width - 40px, 380px);
-            height: self.preferred-height;
+            width: min(parent.width - 40px, 380px * Theme.grow);
+            // Low windows: the names scroll, title and button stay.
+            property <length> rows-h: Overlays.tag-names.length * (Theme.control-height + 14px) - 14px;
+            property <length> fixed-h: 174px * Theme.grow;
+            height: min(parent.height - 20px, self.rows-h + self.fixed-h);
             title: "Names of the tags";
             has-icon: true;
             icon: Icons.palette;
             close => { Overlays.escape(); }
             Label { text: "Find tagged items by typing  tag:name  in any filter box."; }
-            for n[i] in Overlays.tag-names: HorizontalLayout {
-                spacing: 10px;
-                Rectangle { width: 14px; height: 14px; y: (parent.height - self.height) / 2; border-radius: 7px; background: Theme.tag-color(i + 1); }
-                Field { text: n; clearable: false; horizontal-stretch: 1; edited(t) => { Overlays.tag-renamed(i, t); } accepted => { Overlays.escape(); } escape => { Overlays.escape(); } }
+            tag-scroll := Scroller {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: tag-rows.preferred-height;
+                Follow { over: true; offset <=> tag-scroll.content-y; left: tag-scroll.absolute-position.x; top: tag-scroll.absolute-position.y; wide: tag-scroll.width; tall: tag-scroll.height; all: tag-rows.preferred-height; }
+                tag-rows := VerticalLayout {
+                    y: FocusRequest.nudge;
+                    width: parent.visible-width;
+                    alignment: start;
+                    spacing: 14px;
+                    for n[i] in Overlays.tag-names: HorizontalLayout {
+                        spacing: 10px;
+                        padding-right: 12px;
+                        Rectangle { width: 14px; height: 14px; y: (parent.height - self.height) / 2; border-radius: 7px; background: Theme.tag-color(i + 1); }
+                        Field { over: true; name: "Name of tag " + (i + 1); text: n; clearable: false; horizontal-stretch: 1; edited(t) => { Overlays.tag-renamed(i, t); } accepted => { Overlays.escape(); } escape => { Overlays.escape(); } }
+                    }
+                }
             }
-            HorizontalLayout { alignment: end; TextButton { text: "Done"; primary: true; clicked => { Overlays.escape(); } } }
+            HorizontalLayout { alignment: end; TextButton { over: true; text: "Done"; primary: true; clicked => { Overlays.escape(); } } }
         }
     }
 }
@@ -762,11 +852,13 @@ component ColumnLine inherits Rectangle {
     in property <image> icon;
     in property <bool> on;
     callback clicked();
-    height: 30px;
+    height: 30px * Theme.grow;
     border-radius: 5px * Theme.corner-scale;
     background: t.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    TabStop { over: true; name: root.text; radius: root.border-radius; pressed => { root.clicked(); } }
     t := TouchArea { clicked => { root.clicked(); } }
     HorizontalLayout {
         padding-left: 8px;
@@ -786,7 +878,7 @@ export component ColumnPopup inherits Rectangle {
         x: clamp(ColumnMenu.x, 6px, root.width - self.width - 6px);
         y: min(ColumnMenu.y + 2px, root.height - self.height - 6px);
         width: 270px;
-        height: min(470px, 190px + min(ColumnMenu.choices.length, 9) * 28px + (ColumnMenu.any ? 34px : 0px));
+        height: min(parent.height - 12px, min(470px, 190px + min(ColumnMenu.choices.length, 9) * 28px + (ColumnMenu.any ? 34px : 0px)) * Theme.grow);
         background: Theme.raised;
         border-radius: 8px * Theme.corner-scale;
         border-width: 1px;
@@ -804,20 +896,24 @@ export component ColumnPopup inherits Rectangle {
             ColumnLine { text: ColumnMenu.grouped ? "Stop grouping" : "Group by " + ColumnMenu.title.to-lowercase(); icon: Icons.list; on: ColumnMenu.grouped; clicked => { ColumnMenu.action("group", ""); } }
             Rectangle { height: 7px; Rectangle { height: 1px; background: Theme.border; } }
             HorizontalLayout {
-                height: 28px;
+                height: 28px * Theme.grow;
                 padding-left: 8px;
                 Label { text: "Show only"; horizontal-stretch: 1; }
-                Field { width: 160px; height: 26px; has-icon: true; icon: Icons.search; placeholder: "Find"; text <=> ColumnMenu.search; font-size: Theme.font-small + 0.5px; edited => { ColumnMenu.action("search", ""); } escape => { ColumnMenu.action("close", ""); } }
+                Field { over: true; init => { self.focus-input(); } property <int> opened: FocusRequest.opened; changed opened => { if self.front { self.focus-input(); } } property <bool> front: Layers.columns-front; changed front => { if self.front { self.focus-input(); } } width: 160px; height: 26px; has-icon: true; icon: Icons.search; placeholder: "Find"; text <=> ColumnMenu.search; font-size: Theme.font-small + 0.5px; edited => { ColumnMenu.action("search", ""); } escape => { ColumnMenu.action("close", ""); } }
             }
-            ListView {
-                vertical-stretch: 1;
+            Rectangle {
+ vertical-stretch: 1;
+ lv := ListView {
+                
                 for c in ColumnMenu.choices: Rectangle {
-                    height: 28px;
+                    height: 28px * Theme.grow;
                     border-radius: 5px * Theme.corner-scale;
                     background: ct.has-hover ? Theme.hover : transparent;
                     accessible-role: checkbox;
                     accessible-label: c.label;
                     accessible-checked: c.on;
+                    accessible-action-default => { ColumnMenu.action("pick", c.label); }
+                    TabStop { over: true; y: FocusRequest.nudge; name: c.label; radius: parent.border-radius; pressed => { ColumnMenu.action("pick", c.label); } }
                     ct := TouchArea { clicked => { ColumnMenu.action("pick", c.label); } }
                     HorizontalLayout {
                         padding-left: 8px;
@@ -838,6 +934,8 @@ export component ColumnPopup inherits Rectangle {
                     }
                 }
             }
+ Follow { over: true; offset <=> lv.content-y; left: lv.absolute-position.x; top: lv.absolute-position.y; wide: lv.width; tall: lv.height; all: lv.content-height; }
+ }
             if ColumnMenu.any: ColumnLine { text: "Show everything"; icon: Icons.clear; clicked => { ColumnMenu.action("clear", ""); } }
         }
     }

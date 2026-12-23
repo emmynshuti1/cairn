@@ -118,6 +118,7 @@ impl App {
         o.set_password_name(display_name(&path).into());
         o.set_password_error(if wrong { "That password isn't right. Try again." } else { "" }.into());
         o.set_password_visible(true);
+        self.window_opened();
         self.ask_password = Some(PasswordRequest { path, then: Box::new(then) });
     }
 
@@ -321,7 +322,7 @@ impl App {
                     Err(e) if e == "Cancelled" => app.end_side_job(job.id, JobState::Cancelled, &format!("Extracting \"{name}\" was cancelled")),
                     Err(e) => {
                         app.end_side_job(job.id, JobState::Failed, &format!("\"{name}\" couldn't be extracted"));
-                        app.error(e);
+                        app.error_in(&nearest_folder(&dest), e);
                     }
                 }
             });
@@ -345,6 +346,7 @@ impl App {
         self.pack = Some(PackRequest { sources, dir });
         self.pack_changed();
         o.set_pack_visible(true);
+        self.window_opened();
     }
 
     fn pack_target(&self) -> Option<(PathBuf, Kind)> {
@@ -398,7 +400,7 @@ impl App {
                 Err(e) if e == "Cancelled" => app.end_side_job(job.id, JobState::Cancelled, &format!("Compressing to \"{name}\" was cancelled")),
                 Err(e) => {
                     app.end_side_job(job.id, JobState::Failed, &format!("\"{name}\" couldn't be made"));
-                    app.error(e);
+                    app.error_in(&req.dir, e);
                 }
             });
         });
@@ -550,7 +552,7 @@ impl App {
                     Err(e) if e == "Cancelled" => return app.end_side_job(job.id, JobState::Cancelled, &format!("Updating \"{name}\" was cancelled")),
                     Err(e) => {
                         app.end_side_job(job.id, JobState::Failed, &format!("\"{name}\" wasn't changed"));
-                        return app.error(e);
+                        return app.error_in(&nearest_folder(&path), e);
                     }
                 }
                 app.reload_archive(&path);
@@ -612,6 +614,11 @@ pub fn extract_temp(path: &Path, entry: &ArcEntry, password: Option<&str>, limit
             Err(e)
         }
     }
+}
+
+/// The folder that holds `path`, or the closest one above it that exists.
+fn nearest_folder(path: &Path) -> PathBuf {
+    path.ancestors().skip(1).find(|p| p.is_dir()).map(Path::to_path_buf).unwrap_or_default()
 }
 
 impl App {

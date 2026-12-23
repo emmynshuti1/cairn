@@ -30,7 +30,7 @@
 | Tags | Right-click → *Tags…*: seven colours you can rename. Tagged items are listed in the sidebar; `tag:red` filters and searches for them |
 | What's using this? | Right-click a file that can't be deleted or renamed to see which program has it open |
 | Properties | Alt+Enter, for one item or many. **General**: name (can be changed here), type, place, size and size on disk, dates, attributes, owner, default program, tags. **Edit**: change the dates and attributes — read-only, hidden, system, archive, compressed, not indexed — for a file, a selection, or a folder with everything in it; on Linux and macOS the permissions. **Details**: everything stored in the file (camera, author, length, pages…). **Security**, **Checksums** (CRC-32, MD5, SHA-1, SHA-256, SHA-512, with comparison) and **In use**. *Unblock* removes the mark of downloaded files |
-| Windows menu | Right-click → *More options (Windows menu)* or Shift+F10 for the full Explorer menu (7-Zip, Git, …) |
+| Windows menu | Right-click → *Windows menu* or Shift+F10 for the full Explorer menu (7-Zip, Git, …) |
 | Folder sizes | Right-click a folder → *Calculate size*, or *More → Calculate folder sizes* for the whole listing |
 
 ### When a file already exists
@@ -43,9 +43,19 @@ All copies, moves and deletions run in a queue (**Ctrl+Shift+O**). Each shows pr
 
 The **History** tab lists every change. **Undo** (or Ctrl+Z for the latest) is offered only when a change can really be reversed: renames, moves, copies (the copies go to the Recycle Bin), new items and Recycle Bin deletions (restored to where they were). Before undoing, Cairn checks that nothing has changed in the meantime; if something has, it tells you instead of guessing. Permanent deletions are marked *Cannot be undone*.
 
+### When Windows blocks Cairn
+
+Windows Security has a ransomware protection called *Controlled folder access*. While it is on, only apps it trusts may change Documents, Pictures, Videos, Music and other protected folders. Cairn isn't signed, so it has to be allowed once. Until then nothing can be created, renamed or deleted there, and Cairn shows *Windows is blocking Cairn here*:
+
+1. Choose **Open Windows Security** and answer *Yes* when Windows asks.
+2. Choose **Add an allowed app**, then **Recently blocked apps**.
+3. Press **+** next to `cairn.exe`, then try again in Cairn.
+
+Cairn never changes this setting itself. If your organisation manages it, ask your administrator.
+
 ## Views
 
-*View* and *Sort* work on every page, including Home, Settings, Storage and the Recycle Bin. In folders, *View* (or Ctrl+Shift+1/2/3) offers **Details**, **List** and icons in four sizes; Ctrl+H shows hidden files (dimmed).
+*View* and *Sort* work on every page, including Home, Settings, Storage and the Recycle Bin. In folders, *View* (or Ctrl+Shift+1/2/3/4) offers **Details**, **List**, icons in four sizes and **Columns**; Ctrl+H shows hidden files (dimmed).
 
 **Columns.** Right-click a column header to choose from 18 columns (dates, type, size, dimensions, length, artist, tags, Git status…), drag headers to reorder them and their edges to resize; double-click an edge to fit. Click a header to sort, again to reverse; **Shift+click adds a second key**. The arrow in a header opens a menu as in Excel: sort, group, or **show only** certain values — several types, sizes or dates at once. *Sort → Group by* puts titles between the groups.
 
@@ -54,6 +64,19 @@ The **History** tab lists every change. **Undo** (or Ctrl+Z for the latest) is o
 **Notes.** Right-click empty space → *Add a note to this folder* — it is shown above the files. Only Cairn knows it; nothing is written into the folder.
 
 **Git.** In a Git repository, changed (M) and new (N) files are marked and the status bar shows the branch. Cairn only reads; switch it off in *Settings → Behaviour*.
+
+### Columns
+
+Ctrl+Shift+4 opens every folder beside the one it is in. The middle column is the open folder, with everything lists can do; the columns before it show the way there, the one after it looks into the selected folder. **→** goes into the selected folder, **←** goes back. The view scrolls along as you go deeper. Drag a line between two columns to change their width; double-click it to reset.
+
+### Small and large windows
+
+Two folders, the preview, the sidebar and the terminal share whatever room there is:
+
+* When everything doesn't fit, the sidebar shows icons only. You can also choose that with the arrow beside Cairn's name.
+* If that isn't enough, the panes scroll sideways together: with the bar below them, or with Shift+mouse wheel. The pane you use comes into view by itself.
+* The arrow in the preview's header gives the preview most of the window, and back. Double-click a dividing line to reset it.
+* In a narrow pane the filter box is a button. *Settings*, *Search* and *Storage* rearrange themselves.
 
 ## Tidy up, compare
 
@@ -160,15 +183,30 @@ Add your own programs, choose colours (including Ubuntu and Kali) and a font in 
 
 *Settings → Layout & startup* decides how Cairn opens (maximised, as last time, or a window; with your last tabs, Home or a folder), which side the sidebar is on, and which sections the sidebar, Home and command bar show. F11 switches to full screen.
 
+## Accessibility
+
+*Settings → Accessibility* gathers what makes Cairn easier to see, reach and follow.
+
+* **Zoom**: Ctrl+mouse wheel, Ctrl+= and Ctrl+−, or *View → Zoom in*. Everything grows together, from 50 % to 300 % (as far as your screen allows). Ctrl+0 goes back to 100 %. Over a document in the preview or over the terminal, the wheel zooms only that.
+* **Icon size**: Ctrl+Shift+mouse wheel, Ctrl+Alt+= and Ctrl+Alt+−. Below the smallest icons the list with its columns comes back. If you prefer, plain Ctrl+wheel can change the icons instead of zooming.
+* **High contrast** (dark or light), by itself when it is on in Windows; **bold text**; **larger buttons and rows**; the **text size of Windows**; and **colours that everyone can tell apart**.
+* **Less movement** switches Cairn's animations off. When animations are off in Windows, they are off in Cairn as well.
+* **Open with a single click**, and messages that **stay longer** or until you close them.
+* **Reading aloud**: Ctrl+Alt+R says what is selected, or stops. It can also speak at every selection.
+* **Keyboard**: Tab goes to every button, Space presses it. F6 and Shift+F6 go from the files to the terminal, the sidebar and the command bar. In the terminal Tab belongs to the shell, and F6 leaves it (unless a program that fills the whole terminal is running; Ctrl+` always hides it). Escape goes back to the files.
+
 ## Developer tools
 
-* **Open terminal window here**: a separate Windows Terminal, PowerShell, Command Prompt or your own command (*Settings → Terminal*, use `{path}` for the folder).
+* **Open terminal here** (right-click a folder, a drive, a place in the sidebar or an empty spot): a new tab of the terminal inside Cairn, in that folder.
+* **Open terminal in its own window**: a separate Windows Terminal, PowerShell, Command Prompt or your own command (*Settings → Terminal*, use `{path}` for the folder).
 * **Run command here** (Ctrl+Shift+`): runs one command (e.g. `git status`, `cargo build`) in the current folder and shows its output. It is not an interactive terminal.
 * **Copy path as…**: Windows, quoted, Git Bash (`/c/…`), WSL (`/mnt/c/…`), `file://` URI, escaped (`C:\\…`) or name only.
 
 ## Command palette and shortcuts
 
-**Ctrl+Shift+P** lists every command with its shortcut, plus pinned folders, recent items and workspaces as you type. Change any shortcut in *Settings → Keyboard*: click it, press the new keys (Esc cancels); conflicts are flagged.
+**Ctrl+Shift+P** goes to anything: type part of a name to find commands, pinned folders, recent items, workspaces and, once a drive is indexed (*Settings → Search & index*), every file and folder on it. **Enter** opens it, **Ctrl+Enter** shows it in its folder. Filters such as `ext:pdf` or `size:>10mb` work here too. The commands you used last come first.
+
+Menus work with the keyboard: the menu key opens the menu of the selected item, arrow keys and first letters choose, Enter runs, Esc closes. Change any shortcut in *Settings → Keyboard*: click it, press the new keys (Esc cancels); conflicts are flagged.
 
 ## Where settings live
 

@@ -2,13 +2,16 @@
 
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { Replay, Strip } from "motion.slint";
 import { Icons } from "icons.slint";
 import { Glyph, IconButton, ToolButton, ProgressBar, VLine, HLine } from "widgets.slint";
-import { Bridge, PaneData, PaneState, TabKind, OpsData, Dialogs, Prefs, LayoutData, FocusRequest, HomeData, PreviewData, Lasso, Overlays, ColumnMenu, PropsData, PickerData, NewFileData, TidyData, CompareData, ShelfRow } from "state.slint";
+import { Bridge, PaneData, PaneState, TabKind, OpsData, Dialogs, Prefs, LayoutData, FocusRequest, ZoomGate, HomeData, PreviewData, Lasso, Overlays, ColumnMenu, PropsData, PickerData, NewFileData, TidyData, CompareData, ShelfRow, PageRoll, Rows } from "state.slint";
 import { Sidebar } from "sidebar.slint";
 import { Tip, TipLayer, TipArea } from "tooltip.slint";
-import { PaneView } from "pane.slint";
-import { PreviewPane } from "preview.slint";
+import { Workspace, Splitter } from "workspace.slint";
+import { Motion, TabStop, Layers } from "motion.slint";
+import { Splash, Opening } from "splash.slint";
+export { Motion, Opening }
 import { OperationsDrawer } from "operations.slint";
 import { TerminalPanel, TermData, TermTab, TermLine, TermSpan, VSplitter } from "terminal.slint";
 export { TermTab, TermLine, TermSpan }
@@ -16,39 +19,31 @@ import { PropertiesWindow, PickerWindow, NewFileWindow, PackWindow, PasswordWind
 import { ConfirmDialog, InputDialog, ConflictDialog, BatchRenameDialog, CommandPalette, ContextMenu, Toast, RunnerDialog } from "dialogs.slint";
 
 export { Overlays, ColumnMenu, PropsData, PickerData, NewFileData, TidyData, CompareData }
-export { TermData, Lasso, Tip, Theme, Icons, Bridge, PaneData, OpsData, Dialogs, Prefs, LayoutData, FocusRequest, HomeData, PreviewData }
-export { ColumnSpec, GridLine, ColumnChoice, AttrRow, NewType, TidyRow, CompareRow, ShelfRow, TagRow, SettingHit, TabKind, TabInfo, Crumb, FileRow, PaneState, PlaceItem, RecentItem, WorkspaceInfo, SearchState, TreeTile, SizeRow, StorageState, DupFile, DupGroup, DupState, MetaRow, CodeToken, CodeLine, MarkRect, PageView, SheetCellView, Span2, SheetLine, ColumnHead, JobRow, HistoryRow, RenamePreviewRow, PaletteItem, MenuEntry, ShortcutRow, ThemeCard, Swatch, ShellRow } from "state.slint";
-
-// Vertical drag handle between two regions.
-component Splitter inherits Rectangle {
-    callback dragged(delta: length);
-    callback released();
-    width: 8px;
-    accessible-role: none;
-    Rectangle {
-        width: 2px;
-        border-radius: 1px;
-        background: touch.has-hover || touch.pressed ? Theme.accent.with-alpha(0.6) : transparent;
-    }
-    touch := TouchArea {
-        mouse-cursor: col-resize;
-        moved => { root.dragged(self.mouse-x - self.pressed-x); }
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.up { root.released(); }
-        }
-    }
-}
+export { TermData, PageRoll, Rows, Lasso, Tip, Theme, Icons, Bridge, PaneData, OpsData, Dialogs, Prefs, LayoutData, FocusRequest, ZoomGate, HomeData, PreviewData }
+export { ColumnSpec, SideEntry, SideColumn, GridLine, ColumnChoice, AttrRow, NewType, TidyRow, CompareRow, ShelfRow, TagRow, SettingHit, TabKind, TabInfo, Crumb, FileRow, PaneState, PlaceItem, RecentItem, WorkspaceInfo, SearchState, TreeTile, SizeRow, StorageState, DupFile, DupGroup, DupState, MetaRow, CodeToken, CodeLine, MarkRect, PageView, SheetCellView, Span2, SheetLine, ColumnHead, JobRow, HistoryRow, RenamePreviewRow, PaletteItem, MenuEntry, ShortcutRow, ThemeCard, Swatch, ShellRow } from "state.slint";
 
 component CommandBar inherits Rectangle {
     in property <PaneState> pane;
-    in property <bool> wide;
+    // Assigned, not bound: the labels are part of what decides the width.
+    property <bool> wide: true;
+    function fit() {
+        self.wide = self.width > 700px * Theme.grow;
+        LayoutData.bar-tight = self.width < 13.2 * (Theme.control-height + 2px);
+    }
+    changed width => { fit(); }
+    property <length> button: Theme.control-height;
+    changed button => { fit(); }
+    init => { fit(); }
     property <bool> labels: Prefs.toolbar-labels && wide;
+    // Very narrow: cut, copy, paste, rename and delete move into "More".
+    property <bool> tight: LayoutData.bar-tight;
     property <bool> folder: pane.kind == TabKind.folder || pane.kind == TabKind.search || pane.kind == TabKind.archive;
-    height: 46px;
+    property <bool> chosen: folder && pane.selected-count > 0;
+    height: Theme.control-height + (Theme.compact ? 10px : 14px);
     z: 30;
     HorizontalLayout {
-        padding-top: 7px;
-        padding-bottom: 7px;
+        padding-top: Theme.compact ? 5px : 7px;
+        padding-bottom: Theme.compact ? 5px : 7px;
         padding-left: 2px;
         padding-right: 2px;
         spacing: 2px;
@@ -59,24 +54,24 @@ component CommandBar inherits Rectangle {
             show-label: root.labels;
             clicked => { Bridge.toolbar-menu("new", self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
         }
-        if Prefs.tb-new: VLine { height: 20px; y: 6px; }
-        if Prefs.tb-clipboard: ToolButton {
+        if Prefs.tb-new && !root.tight: VLine { height: 20px; y: (root.height - 20px) / 2; }
+        if Prefs.tb-clipboard && !root.tight: ToolButton {
             icon: Icons.cut;
             label: "Cut";
             tooltip: "Cut (Ctrl+X)";
             show-label: false;
-            enabled: root.folder;
+            enabled: root.chosen;
             clicked => { Bridge.command("cut"); }
         }
-        if Prefs.tb-clipboard: ToolButton {
+        if Prefs.tb-clipboard && !root.tight: ToolButton {
             icon: Icons.copy;
             label: "Copy";
             tooltip: "Copy (Ctrl+C)";
             show-label: false;
-            enabled: root.folder;
+            enabled: root.chosen;
             clicked => { Bridge.command("copy"); }
         }
-        if Prefs.tb-clipboard: ToolButton {
+        if Prefs.tb-clipboard && !root.tight: ToolButton {
             icon: Icons.paste;
             label: "Paste";
             tooltip: "Paste (Ctrl+V)";
@@ -84,23 +79,23 @@ component CommandBar inherits Rectangle {
             enabled: root.pane.kind == TabKind.folder || root.pane.kind == TabKind.archive;
             clicked => { Bridge.command("paste"); }
         }
-        if Prefs.tb-rename: ToolButton {
+        if Prefs.tb-rename && !root.tight: ToolButton {
             icon: Icons.rename;
             label: "Rename";
             tooltip: "Rename (F2) · Batch rename (Ctrl+Shift+R)";
             show-label: false;
-            enabled: root.folder;
+            enabled: root.chosen;
             clicked => { Bridge.command("rename"); }
         }
-        if Prefs.tb-delete: ToolButton {
+        if Prefs.tb-delete && !root.tight: ToolButton {
             icon: Icons.trash;
             label: "Delete";
             tooltip: "Move to Recycle Bin (Delete)";
             show-label: false;
-            enabled: root.folder;
+            enabled: root.chosen;
             clicked => { Bridge.command("delete"); }
         }
-        if Prefs.tb-view: VLine { height: 20px; y: 6px; }
+        if Prefs.tb-view: VLine { height: 20px; y: (root.height - 20px) / 2; }
         if Prefs.tb-view: ToolButton {
             icon: Icons.sort;
             label: "Sort";
@@ -108,7 +103,7 @@ component CommandBar inherits Rectangle {
             clicked => { Bridge.toolbar-menu("sort", self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
         }
         if Prefs.tb-view: ToolButton {
-            icon: root.pane.view == 0 ? Icons.details : root.pane.view == 1 ? Icons.list : Icons.grid;
+            icon: root.pane.view == 0 ? Icons.details : root.pane.view == 1 ? Icons.list : root.pane.view == 3 ? Icons.columns : Icons.grid;
             label: "View";
             show-label: root.labels;
             clicked => { Bridge.toolbar-menu("view", self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
@@ -140,6 +135,7 @@ component CommandBar inherits Rectangle {
         }
         ToolButton {
             icon: Icons.more;
+            region: 3;
             label: "More";
             tooltip: "More commands";
             show-label: false;
@@ -150,7 +146,7 @@ component CommandBar inherits Rectangle {
 
 // Items collected from any folder, to be copied or moved together.
 component ShelfBar inherits Rectangle {
-    height: 46px;
+    height: 46px * Theme.grow;
     background: Theme.surface-alt;
     border-radius: Theme.radius-large;
     border-width: 1px;
@@ -164,13 +160,13 @@ component ShelfBar inherits Rectangle {
         Rectangle {
             horizontal-stretch: 1;
             clip: true;
-            Flickable {
+            Strip {
                 content-width: chips.preferred-width;
                 chips := HorizontalLayout {
                     spacing: 6px;
                     for i[n] in OpsData.shelf: Rectangle {
                         width: min(chip.preferred-width, 220px);
-                        height: 28px;
+                        height: 28px * Theme.grow;
                         y: (parent.height - self.height) / 2;
                         border-radius: 14px;
                         background: Theme.surface;
@@ -191,7 +187,7 @@ component ShelfBar inherits Rectangle {
         }
         for b in [{ text: "Copy here", id: "shelf-copy" }, { text: "Move here", id: "shelf-move" }, { text: "Clear", id: "shelf-clear" }]: Rectangle {
             width: label.preferred-width + 24px;
-            height: 30px;
+            height: 30px * Theme.grow;
             y: (parent.height - self.height) / 2;
             border-radius: Theme.radius;
             background: bt.has-hover ? Theme.hover : Theme.surface;
@@ -199,6 +195,8 @@ component ShelfBar inherits Rectangle {
             border-color: Theme.border-strong;
             accessible-role: button;
             accessible-label: b.text;
+            accessible-action-default => { Bridge.command(b.id); }
+            TabStop { name: b.text; radius: parent.border-radius; pressed => { Bridge.command(b.id); } }
             label := Text { text: b.text; color: Theme.text; }
             bt := TouchArea { mouse-cursor: pointer; clicked => { Bridge.command(b.id); } }
         }
@@ -207,13 +205,17 @@ component ShelfBar inherits Rectangle {
 
 component StatusBar inherits Rectangle {
     in property <PaneState> pane;
-    height: 28px;
+    height: Theme.head-height;
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 6px;
         spacing: 12px;
         Text {
             text: root.pane.status;
+            // What is selected, how many items: said by screen readers.
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
             color: Theme.text-muted;
             font-size: Theme.font-small;
             vertical-alignment: center;
@@ -226,6 +228,9 @@ component StatusBar inherits Rectangle {
             background: ops-touch.has-hover ? Theme.hover : transparent;
             accessible-role: button;
             accessible-label: "Operations: " + OpsData.summary;
+            accessible-action-default => { OpsData.drawer-open = !OpsData.drawer-open; }
+            animate background { duration: Motion.quick; }
+            TabStop { name: "Operations: " + OpsData.summary; radius: parent.border-radius; pressed => { OpsData.drawer-open = !OpsData.drawer-open; } }
             ops-touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { OpsData.drawer-open = !OpsData.drawer-open; }
@@ -245,8 +250,21 @@ component StatusBar inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     value: OpsData.overall-progress;
                 }
-                Text { text: OpsData.summary; color: Theme.text-muted; font-size: Theme.font-small; vertical-alignment: center; }
+                Text { text: OpsData.summary; color: Theme.text-muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; max-width: 280px; }
             }
+        }
+        if Prefs.zoom != 100: zoom-chip := Rectangle {
+            width: percent.preferred-width + 14px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius;
+            background: zoom-touch.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Zoom " + Prefs.zoom + " %, back to 100 %";
+            accessible-action-default => { Bridge.command("zoom-reset"); }
+            TabStop { name: "Zoom " + Prefs.zoom + " %, back to 100 %"; radius: parent.border-radius; pressed => { Bridge.command("zoom-reset"); } }
+            percent := Text { text: Prefs.zoom + " %"; color: Theme.text-muted; font-size: Theme.font-small; }
+            zoom-touch := TipArea { mouse-cursor: pointer; tip: "Zoomed. Click for 100 % (Ctrl+0)"; tip-above: true; clicked => { Bridge.command("zoom-reset"); } }
         }
         IconButton {
             icon: Prefs.show-hidden ? Icons.eye : Icons.eye-off;
@@ -255,7 +273,7 @@ component StatusBar inherits Rectangle {
             checked: Prefs.show-hidden;
             tooltip: Prefs.show-hidden ? "Hidden files shown (Ctrl+H)" : "Hidden files not shown (Ctrl+H)";
             tooltip-above: true;
-            y: 2px;
+            y: (parent.height - self.height) / 2;
             clicked => { Bridge.command("toggle-hidden"); }
         }
         IconButton {
@@ -264,7 +282,7 @@ component StatusBar inherits Rectangle {
             glyph-size: 13px;
             tooltip: "Switch light/dark theme";
             tooltip-above: true;
-            y: 2px;
+            y: (parent.height - self.height) / 2;
             clicked => { Bridge.command("toggle-theme"); }
         }
     }
@@ -275,24 +293,47 @@ export component AppWindow inherits Window {
     icon: @image-url("icons/cairn.svg");
     preferred-width: 1320px;
     preferred-height: 820px;
-    min-width: 640px;
-    min-height: 420px;
+    // Zoomed in, the same window has less room in Cairn's own units.
+    // Large text needs a larger window (see zoom.rs).
+    min-width: max(520px * Theme.grow, 640px * 100 / max(100, Prefs.zoom));
+    min-height: max(340px * Theme.grow, 420px * 100 / max(100, Prefs.zoom));
     background: Theme.window;
     default-font-size: Theme.font-body;
     default-font-family: Theme.font-family;
+    default-font-weight: Theme.bold ? 700 : 400;
 
     property <bool> dark: Theme.dark;
     changed dark => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
     property <int> list-token: FocusRequest.list-token;
-    changed list-token => { key-handler.focus(); }
+    changed list-token => { if FocusRequest.claimed != FocusRequest.list-token && Layers.files-front { key-handler.focus(); } }
     property <PaneState> active-state: PaneData.active-pane == 0 ? PaneData.left : PaneData.right;
-    // Assigned (not bound) to avoid a layout binding loop with the toolbar labels.
-    property <bool> toolbar-wide: true;
+    // Too narrow for names: the sidebar shows icons only.
     property <length> window-w: 1320px;
-    property <length> preview-room: max(240px, window-w - (LayoutData.sidebar-visible ? LayoutData.sidebar-width + 8px : 8px) - 420px);
-    changed width => { toolbar-wide = self.width > 1100px; window-w = self.width; }
+    changed width => { window-w = self.width; }
+    changed height => { LayoutData.window-height = self.height; }
+    // What the open panes need at least (see Workspace).
+    property <length> panes-need: (PaneData.split ? 648px : 320px) + (LayoutData.preview-visible ? 258px : 0px);
+    property <bool> rail: LayoutData.sidebar-rail || window-w < 820px || window-w < panes-need + min(LayoutData.sidebar-width, 240px) + 16px;
+    property <length> side-w: rail ? 56px : min(LayoutData.sidebar-width, window-w * 0.4);
+    // Glides between icons and names; follows the hand while it is dragged.
+    property <length> side-now: 56px + (min(LayoutData.sidebar-width, window-w * 0.4) - 56px) * (rail ? 1 - glide.t : glide.t);
+    changed rail => { glide.go(); }
+    glide := Replay { }
+    // Room for the terminal without squeezing the files away.
+    property <length> terminal-room: max(90px, min(self.height * 0.5, self.height - 250px * Theme.grow) - (OpsData.shelf.length > 0 ? 52px : 0px));
+
+    // Dragged to almost nothing, the sidebar becomes a column of icons.
+    function size-sidebar(w: length) {
+        if w < 130px {
+            LayoutData.sidebar-rail = true;
+        } else {
+            LayoutData.sidebar-rail = false;
+            LayoutData.sidebar-width = clamp(w, 170px, 420px);
+        }
+    }
 
     init => {
+        LayoutData.window-height = self.height;
         window-w = self.width;
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
         key-handler.focus();
@@ -307,6 +348,10 @@ export component AppWindow inherits Window {
     }
 
     key-handler := FocusScope {
+        // The files rest while a window lies above them.
+        // (It is also what moves through the files of the open window and Quick Look.)
+        focus-on-tab-navigation: Layers.files-front;
+        focus-gained(r) => { FocusRequest.region = 0; }
         key-pressed(e) => {
             if Bridge.key-event(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt) {
                 return accept;
@@ -314,75 +359,52 @@ export component AppWindow inherits Window {
             return reject;
         }
 
+        // Placed by hand: the window decides the size, never its contents.
         HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
             if LayoutData.sidebar-visible && !Prefs.sidebar-right: Sidebar {
-                width: LayoutData.sidebar-width;
+                width: root.side-now;
+                rail: root.rail;
                 ops-count: OpsData.active-count;
             }
             if LayoutData.sidebar-visible && !Prefs.sidebar-right: Splitter {
-                property <length> start;
-                dragged(d) => { LayoutData.sidebar-width = clamp(LayoutData.sidebar-width + d, 170px, 420px); }
+                dragged(d) => { root.size-sidebar(root.side-w + d); }
+                reset => { LayoutData.sidebar-rail = false; LayoutData.sidebar-width = 232px; }
                 released => { Bridge.layout-changed(); }
             }
             VerticalLayout {
                 padding-right: LayoutData.sidebar-visible && Prefs.sidebar-right ? 0px : 8px;
                 padding-left: LayoutData.sidebar-visible && !Prefs.sidebar-right ? 0px : 8px;
                 spacing: 0px;
-                CommandBar { pane: root.active-state; wide: root.toolbar-wide; }
-                panes := HorizontalLayout {
-                    vertical-stretch: 1;
-                    spacing: 0px;
-                    left := PaneView {
-                        horizontal-stretch: PaneData.split ? LayoutData.split-ratio : 1;
-                        state: PaneData.left;
-                        search: PaneData.left-search;
-                        storage: PaneData.left-storage;
-                        dups: PaneData.left-dups;
-                        pane: 0;
-                        active: PaneData.active-pane == 0;
-                    }
-                    if PaneData.split: Splitter {
-                        dragged(d) => {
-                            LayoutData.split-ratio = clamp(LayoutData.split-ratio + d / max(1px, panes.width), 0.2, 0.8);
-                        }
-                        released => { Bridge.layout-changed(); }
-                    }
-                    if PaneData.split: PaneView {
-                        horizontal-stretch: 1 - LayoutData.split-ratio;
-                        state: PaneData.right;
-                        search: PaneData.right-search;
-                        storage: PaneData.right-storage;
-                        dups: PaneData.right-dups;
-                        pane: 1;
-                        active: PaneData.active-pane == 1;
-                    }
-                    if LayoutData.preview-visible: Splitter {
-                        dragged(d) => { LayoutData.preview-width = clamp(LayoutData.preview-width - d, 260px, max(300px, root.width - 420px)); }
-                        released => { Bridge.layout-changed(); }
-                    }
-                    if LayoutData.preview-visible: PreviewPane {
-                        // Never wider than the room next to a usable file list.
-                        width: clamp(LayoutData.preview-width, 240px, root.preview-room);
-                    }
-                }
+                CommandBar { pane: root.active-state; }
+                Workspace { vertical-stretch: 1; min-height: 150px; }
                 if OpsData.shelf.length > 0: Rectangle { height: 6px; }
                 if OpsData.shelf.length > 0: ShelfBar { }
                 if TermData.visible: VSplitter {
-                    dragged(d) => { TermData.panel-height = clamp(TermData.panel-height - d, 120px, max(140px, root.height - 260px)); }
+                    dragged(d) => { TermData.panel-height = clamp(min(TermData.panel-height, root.terminal-room) - d, 90px, root.terminal-room); }
                     released => { Bridge.layout-changed(); }
                 }
                 if TermData.visible: TerminalPanel {
-                    height: TermData.panel-height;
+                    property <float> t: Motion.on ? 0 : 1;
+                    animate t { duration: Motion.slow; easing: Motion.settle; }
+                    init => { self.t = 1; }
+                    opacity: self.t;
+                    height: min(TermData.panel-height, root.terminal-room);
                 }
                 if Prefs.show-statusbar: StatusBar { pane: root.active-state; }
                 if !Prefs.show-statusbar: Rectangle { height: 8px; }
             }
             if LayoutData.sidebar-visible && Prefs.sidebar-right: Splitter {
-                dragged(d) => { LayoutData.sidebar-width = clamp(LayoutData.sidebar-width - d, 170px, 420px); }
+                dragged(d) => { root.size-sidebar(root.side-w - d); }
+                reset => { LayoutData.sidebar-rail = false; LayoutData.sidebar-width = 232px; }
                 released => { Bridge.layout-changed(); }
             }
             if LayoutData.sidebar-visible && Prefs.sidebar-right: Sidebar {
-                width: LayoutData.sidebar-width;
+                width: root.side-now;
+                rail: root.rail;
                 ops-count: OpsData.active-count;
             }
         }
@@ -405,19 +427,41 @@ export component AppWindow inherits Window {
     }
     // Operations float above the panes so opening them never squeezes or
     // clips the file views.
-    if OpsData.drawer-open: OperationsDrawer {
+    property <float> drawer-t: OpsData.drawer-open ? 1 : 0;
+    animate drawer-t { duration: Motion.normal * 1.3; easing: Motion.settle; }
+    if root.drawer-t > 0.01: OperationsDrawer {
         width: min(640px, root.width - 32px);
         height: min(400px, root.height * 0.62);
         x: root.width - self.width - 16px;
-        y: root.height - self.height - 40px;
+        opacity: root.drawer-t;
+        y: root.height - self.height - 40px + (1 - root.drawer-t) * 70px;
         drop-shadow-blur: 26px;
         drop-shadow-offset-y: 6px;
         drop-shadow-color: Theme.shadow;
     }
-    if Dialogs.toast-visible: Toast {
+    // Comes up from below and goes back there.
+    property <float> toast-t: Dialogs.toast-visible ? 1 : 0;
+    animate toast-t { duration: Motion.normal * 1.3; easing: Motion.settle; }
+    if root.toast-t > 0.01: Toast {
+        opacity: root.toast-t;
+        room: root.width - 16px;
         // Above the shelf, if there is one.
-        y: root.height - self.height - 44px - (OpsData.shelf.length > 0 ? 54px : 0px);
+        y: root.height - self.height - 44px + (1 - root.toast-t) * 56px - (OpsData.shelf.length > 0 ? 54px : 0px);
     }
+    // Gets the keys nobody in a window wants, such as those of a button that
+    // has the keyboard and can't be pressed any more: Escape always works.
+    FocusScope {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape && Dialogs.menu-visible { Bridge.menu-closed(); return accept; }
+            if e.text == Key.Escape && Layers.top > 0 { Bridge.command("escape-top"); return accept; }
+            return reject;
+        }
     if Overlays.quick-visible: QuickLook { }
     if Overlays.props-visible: PropertiesWindow { }
     if Overlays.newfile-visible: NewFileWindow { }
@@ -435,5 +479,15 @@ export component AppWindow inherits Window {
     if Dialogs.input-visible: InputDialog { }
     if Dialogs.confirm-visible: ConfirmDialog { }
     if Dialogs.conflict-visible: ConflictDialog { }
+    }
+    // Windows without a field of their own have their keys from there.
+    property <bool> bare: Layers.overlay-front && !Overlays.newfile-visible && !Overlays.pack-visible && !Overlays.password-visible && !Overlays.note-visible && !(Overlays.picker-visible && PickerData.saving);
+    property <int> opened: FocusRequest.opened;
+    changed opened => { if root.bare { FocusRequest.claimed = FocusRequest.list-token; key-handler.focus(); } }
+    changed bare => { if root.bare { FocusRequest.claimed = FocusRequest.list-token; key-handler.focus(); } }
+    // A tip of something below doesn't stay over a window that opens.
+    property <int> layers: Layers.top;
+    changed layers => { Tip.hide(); }
     TipLayer { }
+    if Opening.showing: Splash { done => { Opening.showing = false; key-handler.focus(); } }
 }

@@ -71,6 +71,9 @@ fn global_from_bytes(bytes: &[u8]) -> Result<HGLOBAL, String> {
 
 /// Puts files on the clipboard. `cut` marks them for moving on paste.
 pub fn set_files(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+    if crate::dry::held(format!("clipboard {} files", paths.len())) {
+        return Ok(());
+    }
     use std::os::windows::ffi::OsStrExt;
     // DROPFILES header: pFiles (u32), pt (2 × i32), fNC (BOOL), fWide (BOOL).
     let mut bytes: Vec<u8> = Vec::new();
@@ -128,6 +131,9 @@ pub fn get_files() -> Option<(Vec<PathBuf>, bool)> {
 }
 
 pub fn set_text(text: &str) -> Result<(), String> {
+    if crate::dry::held(format!("clipboard {text}")) {
+        return Ok(());
+    }
     let mut bytes = Vec::with_capacity(text.len() * 2 + 2);
     for u in text.encode_utf16().chain(std::iter::once(0)) {
         bytes.extend_from_slice(&u.to_le_bytes());

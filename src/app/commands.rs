@@ -10,6 +10,11 @@ pub struct Command {
     pub chord: &'static str,
 }
 
+/// A shortcut the way it is written on the keys.
+pub fn shown(chord: &str) -> String {
+    chord.replace("Return", "Enter")
+}
+
 macro_rules! commands {
     ($($id:literal, $title:literal, $chord:literal;)*) => {
         pub const COMMANDS: &[Command] = &[$(Command { id: $id, title: $title, chord: $chord }),*];
@@ -28,7 +33,9 @@ commands! {
     "next-tab", "Next tab", "Ctrl+Tab";
     "prev-tab", "Previous tab", "Ctrl+Shift+Tab";
     "toggle-split", "Toggle split view", "Ctrl+\\";
-    "switch-pane", "Switch pane", "F6";
+    "switch-pane", "Next part of the window", "F6";
+    "switch-pane-back", "Previous part of the window", "Shift+F6";
+    "read-aloud", "Read the selection aloud, or stop", "Ctrl+Alt+R";
     "copy", "Copy", "Ctrl+C";
     "cut", "Cut", "Ctrl+X";
     "paste", "Paste", "Ctrl+V";
@@ -71,7 +78,7 @@ commands! {
     "terminal-new", "New terminal tab", "Ctrl+Shift+T";
     "terminal-next", "Next terminal tab", "Ctrl+Shift+PageDown";
     "terminal-prev", "Previous terminal tab", "Ctrl+Shift+PageUp";
-    "terminal-external", "Open terminal window here", "";
+    "terminal-external", "Open terminal in its own window", "";
     "run-command", "Run command in this folder", "Ctrl+Shift+`";
     "undo", "Undo last change", "Ctrl+Z";
     "toggle-operations", "Show operations", "Ctrl+Shift+O";
@@ -84,8 +91,12 @@ commands! {
     "view-details", "Details view", "Ctrl+Shift+1";
     "view-list", "List view", "Ctrl+Shift+2";
     "view-grid", "Grid view", "Ctrl+Shift+3";
-    "icons-bigger", "Bigger icons", "Ctrl+=";
-    "icons-smaller", "Smaller icons", "Ctrl+-";
+    "view-columns", "Column view", "Ctrl+Shift+4";
+    "zoom-in", "Zoom in", "Ctrl+=";
+    "zoom-out", "Zoom out", "Ctrl+-";
+    "zoom-reset", "Zoom to 100 %", "Ctrl+0";
+    "icons-bigger", "Bigger icons", "Ctrl+Alt+=";
+    "icons-smaller", "Smaller icons", "Ctrl+Alt+-";
     "calc-size", "Calculate folder sizes", "";
     "save-workspace", "Save tabs as workspace", "";
     "pin", "Pin to Quick access", "";
@@ -146,6 +157,9 @@ pub fn chord_from_key(text: &str, ctrl: bool, shift: bool, alt: bool) -> Option<
     if show_shift || c == '\u{0019}' {
         out.push_str("Shift+");
     }
+    // Plus and minus mean the same with Shift, without it, and on the keypad.
+    let key = if ctrl { key.replace('+', "=").replace('_', "-") } else { key };
+    let shift = shift && !(ctrl && (key == "=" || key == "-"));
     // Ctrl+Shift+digit arrives as the shifted symbol on some layouts.
     let key = if ctrl && shift {
         match key.as_str() {
@@ -204,8 +218,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_command_has_an_icon() {
+        let bare: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| crate::app::menus::icon(id) == 0).collect();
+        assert!(bare.is_empty(), "{bare:?}");
+        assert_eq!(shown("Alt+Return"), "Alt+Enter");
+    }
+
+    #[test]
     fn chords() {
         assert_eq!(chord_from_key("c", true, false, false).as_deref(), Some("Ctrl+C"));
+        for (text, shift) in [("=", false), ("+", true), ("+", false)] {
+            assert_eq!(chord_from_key(text, true, shift, false).as_deref(), Some("Ctrl+="));
+        }
+        assert_eq!(chord_from_key("_", true, true, false).as_deref(), Some("Ctrl+-"));
+        assert_eq!(chord_from_key("+", false, true, false).as_deref(), Some("+"));
         assert_eq!(chord_from_key("N", true, true, false).as_deref(), Some("Ctrl+Shift+N"));
         assert_eq!(chord_from_key("\u{F705}", false, false, false).as_deref(), Some("F2"));
         assert_eq!(chord_from_key("\u{F702}", false, false, true).as_deref(), Some("Alt+Left"));

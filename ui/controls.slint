@@ -1,0 +1,444 @@
+// Inputs in Cairn's own style. They take the place of the standard widgets
+// and keep their names and properties, so every screen follows the theme,
+// the accent colour, the corners and the text size.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Glyph, Field, IconButton } from "widgets.slint";
+import { LayoutData, FocusRequest } from "state.slint";
+import { Motion, Layers, Strip } from "motion.slint";
+
+export component LineEdit inherits Field {
+    in property <string> placeholder-text;
+    placeholder: root.placeholder-text;
+    clearable: false;
+    escape => { Layers.leave(self.over); }
+}
+
+export component CheckBox inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
+    in property <string> text;
+    in property <string> name: text;            // where no text stands beside it
+    in-out property <bool> checked;
+    // What `checked` shows is kept elsewhere and changed by `toggled`:
+    // assigning it here would cut that tie.
+    in property <bool> bound;
+    in property <bool> enabled: true;
+    callback toggled();
+    height: Theme.control-height;
+    min-width: box.width + (text != "" ? label.preferred-width + 10px : 0px);
+    horizontal-stretch: 0;
+    accessible-role: checkbox;
+    accessible-label: name;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-enabled: enabled;
+    accessible-action-default => { flip(); }
+    function flip() {
+        if root.enabled { if !root.bound { root.checked = !root.checked; } root.toggled(); }
+    }
+    // Rests while one of Cairn's windows lies over it, so that Tab stays there.
+    // Counts as in front until it knows better: a field may be given the
+    // keyboard before its own `init` has run.
+    property <int> born: root.over ? 1000 : 0;
+    init => { if self.over { self.born = Layers.top; } }
+    keys := FocusScope {
+        enabled: root.enabled && root.born >= Layers.top;
+        changed has-focus => { if self.has-focus { let was-y = self.absolute-position.y; FocusRequest.nudge = 1px; FocusRequest.at(self.absolute-position.x, was-y, self.height, self.absolute-position.y != was-y); FocusRequest.nudge = 0px; FocusRequest.reached(root.name); } }
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.flip(); return accept; }
+            if e.text == Key.Escape { Layers.leave(root.born > 0); return accept; }
+            return reject;
+        }
+        box := Rectangle {
+            x: 1px;
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 4px * Theme.corner-scale;
+            background: root.checked ? Theme.accent : touch.has-hover ? Theme.hover : Theme.surface-alt;
+            border-width: root.checked && !keys.has-focus ? 0px : keys.has-focus ? 2px : 1px;
+            border-color: keys.has-focus ? (root.checked ? Theme.text : Theme.accent) : touch.has-hover ? Theme.accent : Theme.text-faint;
+            opacity: root.enabled ? 1 : 0.5;
+            animate background { duration: Motion.quick; }
+            // The tick springs into place.
+            property <length> tick: root.checked ? 13px : 0px;
+            animate tick { duration: Motion.normal; easing: Motion.spring; }
+            if root.checked: Glyph { source: Icons.check; width: box.tick; height: box.tick; tint: Theme.on-accent; }
+        }
+        label := Text {
+            x: 27px;
+            width: max(0px, parent.width - 27px);
+            height: parent.height;
+            text: root.text;
+            color: root.enabled ? Theme.text : Theme.text-faint;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.flip(); keys.focus(); }
+        }
+    }
+}
+
+export component ComboBox inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
+    in property <[string]> model;
+    in-out property <int> current-index: -1;
+    // Shown when no index is given (a font by its name, for example).
+    in property <string> current-value;
+    in property <bool> enabled: true;
+    in property <string> name;                  // what is being chosen
+    callback selected(value: string);
+    out property <string> shown: current-index >= 0 && current-index < model.length ? model[current-index] : current-value;
+    property <length> row-h: 30px * Theme.grow;
+    property <int> at: -1;
+    height: Theme.control-height;
+    min-width: 70px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : touch.has-hover ? Theme.border-strong : Theme.border;
+    background: touch.has-hover ? Theme.hover : Theme.surface-alt;
+    accessible-role: combobox;
+    accessible-label: name != "" ? name : shown;
+    accessible-enabled: enabled;
+    accessible-value: shown;
+    accessible-expandable: true;
+    accessible-action-expand => { open(); }
+    accessible-action-default => { open(); }
+
+    function pick(i: int) {
+        if i >= 0 && i < root.model.length {
+            if root.current-index >= 0 { root.current-index = i; }
+            root.selected(root.model[i]);
+        }
+    }
+    function open() {
+        root.at = root.current-index;
+        root.above = root.absolute-position.y + root.height + root.list-h + 8px > LayoutData.window-height && root.absolute-position.y > root.list-h;
+        popup.show();
+    }
+    // Rests while one of Cairn's windows lies over it, so that Tab stays there.
+    // Counts as in front until it knows better: a field may be given the
+    // keyboard before its own `init` has run.
+    property <int> born: root.over ? 1000 : 0;
+    init => { if self.over { self.born = Layers.top; } }
+    keys := FocusScope {
+        enabled: root.enabled && root.born >= Layers.top;
+        changed has-focus => { if self.has-focus { let was-y = self.absolute-position.y; FocusRequest.nudge = 1px; FocusRequest.at(self.absolute-position.x, was-y, self.height, self.absolute-position.y != was-y); FocusRequest.nudge = 0px; FocusRequest.reached(root.name != "" ? root.name : root.shown); } }
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return || (e.modifiers.alt && e.text == Key.DownArrow) { root.open(); return accept; }
+            // The place in the list isn't known (a font by its name).
+            if root.current-index < 0 && (e.text == Key.DownArrow || e.text == Key.UpArrow) { root.open(); return accept; }
+            if e.text == Key.DownArrow { root.pick(min(root.current-index + 1, root.model.length - 1)); return accept; }
+            if e.text == Key.UpArrow { root.pick(max(root.current-index - 1, 0)); return accept; }
+            if e.text == Key.Escape { Layers.leave(root.born > 0); return accept; }
+            return reject;
+        }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 8px;
+            spacing: 6px;
+            Text {
+                text: root.shown;
+                color: root.enabled ? Theme.text : Theme.text-faint;
+                font-size: Theme.font-body;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Glyph { source: Icons.chevron-down; width: 12px; height: 12px; y: (parent.height - self.height) / 2; tint: Theme.text-muted; }
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { keys.focus(); root.open(); }
+        }
+    }
+    property <length> list-h: min(root.model.length, 9) * root.row-h + 8px;
+    // Upwards where there is no room below.
+    property <bool> above;
+    popup := PopupWindow {
+        x: 0px;
+        y: root.above ? -root.list-h - 4px : root.height + 4px;
+        width: root.width;
+        height: root.list-h;
+        // A click in the list chooses; without this it closed before that.
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            property <float> t: Motion.on ? 0 : 1;
+            animate t { duration: Motion.normal; easing: Motion.settle; }
+            init => { self.t = 1; }
+            opacity: 0.3 + 0.7 * self.t;
+            y: root.above ? (1 - self.t) * 10px : (self.t - 1) * 10px;
+            height: parent.height;
+            background: Theme.raised;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            FocusScope {
+                init => { self.focus(); list.content-y = -clamp((root.at - 4) * root.row-h, 0px, max(0px, list.content-height - list.height)); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { popup.close(); return accept; }
+                    if e.text == Key.DownArrow { root.at = min(root.at + 1, root.model.length - 1); }
+                    else if e.text == Key.UpArrow { root.at = max(root.at - 1, 0); }
+                    else if e.text == Key.Home { root.at = 0; }
+                    else if e.text == Key.End { root.at = root.model.length - 1; }
+                    else if e.text == Key.Return || e.text == " " { root.pick(root.at); popup.close(); return accept; }
+                    else { return reject; }
+                    if root.at * root.row-h < -list.content-y { list.content-y = -(root.at * root.row-h); }
+                    if (root.at + 1) * root.row-h > -list.content-y + list.height { list.content-y = -((root.at + 1) * root.row-h - list.height); }
+                    return accept;
+                }
+                list := Strip {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+                    interactive: false;
+                    content-height: root.model.length * root.row-h;
+                    for option[i] in root.model: Rectangle {
+                        y: i * root.row-h;
+                        height: root.row-h;
+                        border-radius: Theme.radius - 1px;
+                        background: i == root.at ? Theme.selection : row.has-hover ? Theme.hover : transparent;
+                        accessible-role: list-item;
+                        accessible-label: option;
+                        accessible-item-index: i;
+                        accessible-item-count: root.model.length;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: i == root.at;
+                        accessible-action-default => { root.pick(i); popup.close(); }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: option;
+                                color: Theme.text;
+                                font-size: Theme.font-body;
+                                font-weight: i == root.current-index || option == root.shown ? 600 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        row := TouchArea { mouse-cursor: pointer; clicked => { root.pick(i); popup.close(); } }
+                    }
+                }
+                // How far down the list is.
+                if list.content-height > list.height: Rectangle {
+                    x: parent.width - 5px;
+                    width: 3px;
+                    border-radius: 1.5px;
+                    height: list.height * (list.height / list.content-height);
+                    y: 4px + (list.height - self.height) * (-list.content-y / (list.content-height - list.height));
+                    background: Theme.border-strong;
+                }
+            }
+        }
+    }
+}
+
+export component SpinBox inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in-out property <int> value;
+    in property <string> name;
+    callback edited(value: int);
+    height: Theme.control-height;
+    min-width: 104px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    background: input.has-focus ? Theme.surface : Theme.surface-alt;
+    accessible-role: spinbox;
+    accessible-label: name;
+    accessible-value: value;
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    accessible-action-increment => { set(value + 1); }
+    accessible-action-decrement => { set(value - 1); }
+    function set(v: int) {
+        let n = clamp(v, root.minimum, root.maximum);
+        input.text = n;
+        if n != root.value { root.value = n; root.edited(n); }
+    }
+    // Rests while one of Cairn's windows lies over it, so that Tab stays there.
+    // Counts as in front until it knows better: a field may be given the
+    // keyboard before its own `init` has run.
+    property <int> born: root.over ? 1000 : 0;
+    init => { if self.over { self.born = Layers.top; } }
+    property <int> seen: value;
+    changed seen => { if !input.has-focus || input.text.to-float() != self.seen { input.text = self.seen; } }
+    HorizontalLayout {
+        padding: 3px;
+        IconButton { over: root.over; icon: Icons.minus; size: root.height - 6px; glyph-size: 12px; tooltip: root.name == "" ? "Less" : root.name + ": less"; reachable: false; enabled: root.value > root.minimum; clicked => { root.set(root.value - 1); } }
+        FocusScope {
+            horizontal-stretch: 1;
+            focus-on-tab-navigation: false;
+            key-pressed(e) => {
+                if e.text == Key.UpArrow { root.set(root.value + 1); return accept; }
+                if e.text == Key.DownArrow { root.set(root.value - 1); return accept; }
+                if e.text == Key.Escape { Layers.leave(root.born > 0); return accept; }
+                return reject;
+            }
+            input := TextInput {
+                enabled: root.born >= Layers.top;
+                accessible-role: none;
+                text: root.value;
+                color: Theme.text;
+                font-size: Theme.font-body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                single-line: true;
+                input-type: number;
+                selection-background-color: Theme.selection-strong;
+                selection-foreground-color: Theme.text;
+                accepted => { root.set(self.text.to-float()); }
+                changed has-focus => { if self.has-focus { let was-y = self.absolute-position.y; FocusRequest.nudge = 1px; FocusRequest.at(self.absolute-position.x, was-y, self.height, self.absolute-position.y != was-y); FocusRequest.nudge = 0px; FocusRequest.reached(root.name); self.select-all(); } if !self.has-focus { root.set(self.text.is-float() ? self.text.to-float() : root.value); } }
+            }
+        }
+        IconButton { over: root.over; icon: Icons.plus; size: root.height - 6px; glyph-size: 12px; tooltip: root.name == "" ? "More" : root.name + ": more"; reachable: false; enabled: root.value < root.maximum; clicked => { root.set(root.value + 1); } }
+    }
+}
+
+export component Slider inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in-out property <float> value;
+    in property <bool> bound;           // see CheckBox
+    in property <string> name;
+    callback changed(value: float);
+    callback released(value: float);
+    property <float> part: clamp((value - minimum) / max(0.0001, maximum - minimum), 0, 1);
+    min-width: 80px;
+    height: Theme.control-height;
+    accessible-role: slider;
+    accessible-label: name;
+    accessible-action-increment => { set(part + 0.05); released(value); }
+    accessible-action-decrement => { set(part - 0.05); released(value); }
+    accessible-value: value;
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    function set(p: float) {
+        let v = root.minimum + clamp(p, 0, 1) * (root.maximum - root.minimum);
+        if !root.bound { root.value = v; }
+        root.changed(v);
+    }
+    // Rests while one of Cairn's windows lies over it, so that Tab stays there.
+    // Counts as in front until it knows better: a field may be given the
+    // keyboard before its own `init` has run.
+    property <int> born: root.over ? 1000 : 0;
+    init => { if self.over { self.born = Layers.top; } }
+    keys := FocusScope {
+        enabled: root.born >= Layers.top;
+        changed has-focus => { if self.has-focus { let was-y = self.absolute-position.y; FocusRequest.nudge = 1px; FocusRequest.at(self.absolute-position.x, was-y, self.height, self.absolute-position.y != was-y); FocusRequest.nudge = 0px; FocusRequest.reached(root.name); } }
+        key-pressed(e) => {
+            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.set(root.part + 0.05); root.released(root.value); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.set(root.part - 0.05); root.released(root.value); return accept; }
+            if e.text == Key.Escape { Layers.leave(root.born > 0); return accept; }
+            return reject;
+        }
+        track := Rectangle {
+            x: 8px;
+            width: parent.width - 16px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.border-strong;
+            Rectangle { x: 0px; width: parent.width * root.part; border-radius: 2px; background: Theme.accent; }
+        }
+        Rectangle {
+            x: track.x + track.width * root.part - self.width / 2;
+            width: touch.pressed ? 18px : 16px;
+            height: self.width;
+            animate width { duration: Motion.quick; easing: Motion.spring; }
+            border-radius: self.width / 2;
+            background: Theme.accent;
+            border-width: 3px;
+            border-color: keys.has-focus ? Theme.text : Theme.raised;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            moved => { if self.pressed { root.set((self.mouse-x - track.x) / track.width); } }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down { keys.focus(); root.set((self.mouse-x - track.x) / track.width); }
+                if e.kind == PointerEventKind.up { root.released(root.value); }
+            }
+        }
+    }
+}
+
+// Several lines of text.
+export component TextEdit inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <bool> read-only;
+    in property <TextWrap> wrap: word-wrap;
+    in property <length> font-size: Theme.font-body;
+    in property <string> font-family: "";
+    in property <color> text-color: Theme.text;
+    callback edited(text: string);
+    callback escaped();
+    min-height: 60px;
+    border-radius: Theme.radius;
+    border-width: read-only ? 0px : 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    background: read-only ? transparent : Theme.surface-alt;
+    clip: true;
+    forward-focus: input;
+    in property <string> name;
+    accessible-role: text-input;
+    accessible-label: name;
+    accessible-value: text;
+    accessible-read-only: read-only;
+    property <length> w: self.width - 20px;
+    property <length> h: self.height - 16px;
+    view := Strip {
+        x: 10px;
+        y: 8px;
+        width: root.w;
+        height: root.h;
+        interactive: false;
+        content-width: root.wrap == TextWrap.no-wrap ? max(root.w, input.preferred-width + 4px) : root.w;
+        content-height: max(root.h, input.preferred-height);
+        input := TextInput {
+            accessible-role: none;
+            changed has-focus => { if self.has-focus { let was-y = self.absolute-position.y; FocusRequest.nudge = 1px; FocusRequest.at(self.absolute-position.x, was-y, self.height, self.absolute-position.y != was-y); FocusRequest.nudge = 0px; FocusRequest.reached(root.name); } }
+            single-line: false;
+            read-only: root.read-only;
+            wrap: root.wrap;
+            color: root.text-color;
+            font-size: root.font-size;
+            font-family: root.font-family;
+            selection-background-color: Theme.selection-strong;
+            selection-foreground-color: root.text-color;
+            edited => { root.edited(self.text); }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.escaped(); return accept; }
+                return reject;
+            }
+            // The line being typed stays in view.
+            cursor-position-changed(p) => {
+                if p.y < -view.content-y { view.content-y = -p.y; }
+                if p.y + 22px > -view.content-y + view.height { view.content-y = min(0px, -(p.y + 22px - view.height)); }
+                if p.x < -view.content-x { view.content-x = -p.x; }
+                if p.x + 4px > -view.content-x + view.width { view.content-x = -(p.x + 4px - view.width); }
+            }
+        }
+    }
+    if view.content-height > view.height + 1px: Rectangle {
+        x: root.width - 7px;
+        y: 4px + (root.height - 8px - self.height) * (-view.content-y / (view.content-height - view.height));
+        width: 4px;
+        height: max(24px, (root.height - 8px) * (view.height / view.content-height));
+        border-radius: 2px;
+        background: Theme.border-strong;
+    }
+}

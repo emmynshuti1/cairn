@@ -6,7 +6,7 @@ default-members = ["."]
 
 [package]
 name = "cairn"
-version = "0.4.0"
+version = "0.6.0"
 edition = "2024"
 description = "Cairn — a fast, safe, developer-friendly file manager for Windows"
 license = "MIT"
@@ -17,7 +17,12 @@ default-run = "cairn"
 name = "cairn"
 path = "src/main.rs"
 
+[features]
+# `cairn --walk`: operates every control (src/app/walk.rs). Never in a release.
+walk = ["dep:i-slint-backend-testing"]
+
 [dependencies]
+i-slint-backend-testing = { version = "=1.19.1", optional = true }
 slint = { version = "1.19", default-features = false, features = [
     "std",
     "compat-1-2",
@@ -35,6 +40,8 @@ miniz_oxide = "0.8"
 # Page previews: text shaping/layout, 2D drawing, XML and PDF reading.
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 tiny-skia = "0.12"
+# SVG thumbnails; Slint already uses the same version.
+resvg = { version = "0.49", default-features = false }
 roxmltree = "0.21"
 hayro = "0.10"
 hayro-interpret = "0.10"
@@ -95,6 +102,8 @@ features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_HiDpi",
+    "Win32_UI_Accessibility",
+    "Win32_Media_Speech",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Authorization",

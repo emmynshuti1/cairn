@@ -52,6 +52,7 @@ impl App {
         let ui = self.ui();
         ui.global::<CompareData>().set_deep(false);
         ui.global::<Overlays>().set_compare_visible(true);
+        self.window_opened();
         self.compare = Some(Comparison { left, right, rows: vec![], cancel: Arc::new(AtomicBool::new(false)), pending: None });
         self.run_compare();
     }

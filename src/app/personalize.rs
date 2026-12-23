@@ -20,6 +20,7 @@ impl App {
         p.set_ui_font(text("ui-font"));
         p.set_text_size(db.get_i32("text-size", 13).clamp(10, 20));
         p.set_corners(db.get_i32("corners", 1));
+        p.set_wheel_icons(db.get_bool("wheel-icons", false));
         p.set_wallpaper(text("wallpaper"));
         p.set_wallpaper_strength(db.get_f32("wallpaper-strength", 0.2));
         p.set_window_start(db.get_i32("window-start", 0));
@@ -36,6 +37,8 @@ impl App {
         p.set_home_recent(db.get_bool("home.recent", true));
         p.set_home_workspaces(db.get_bool("home.workspaces", true));
         p.set_home_tips(db.get_bool("home.tips", true));
+        p.set_home_scene(db.get_bool("home.scene", true));
+        p.set_home_continue(db.get_bool("home.continue", true));
         p.set_show_statusbar(db.get_bool("layout.statusbar", true));
         p.set_term_scheme(db.get_i32("terminal-colours", 0));
         p.set_terminal_font(text("terminal-font"));
@@ -93,7 +96,14 @@ impl App {
             "text-size" => {
                 self.db.set(key, &p.get_text_size().to_string());
                 self.apply_theme();
+                // Columns and crumbs are measured in text.
+                for i in 0..self.panes.len() {
+                    self.sync_columns(i);
+                    self.sync_pane(i);
+                }
             }
+            "zoom" => self.set_zoom(p.get_zoom_wanted()),
+            "wheel-icons" => self.db.set_bool(key, p.get_wheel_icons()),
             "corners" => {
                 self.db.set(key, &p.get_corners().to_string());
                 self.apply_theme();
@@ -134,6 +144,8 @@ impl App {
                     ("home.recent", p.get_home_recent()),
                     ("home.workspaces", p.get_home_workspaces()),
                     ("home.tips", p.get_home_tips()),
+                    ("home.scene", p.get_home_scene()),
+                    ("home.continue", p.get_home_continue()),
                     ("layout.statusbar", p.get_show_statusbar()),
                 ] {
                     self.db.set_bool(k, v);
@@ -156,7 +168,7 @@ impl App {
                     }
                 }
             }
-            _ => {}
+            _ => self.access_setting_changed(key),
         }
     }
 

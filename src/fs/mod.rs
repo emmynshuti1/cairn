@@ -2,6 +2,7 @@
 //! Contains no UI types.
 
 pub mod archive;
+pub mod blocked;
 pub mod columns;
 pub mod entry;
 pub mod foldercmp;

@@ -45,6 +45,9 @@ impl Pty {
         on_output: impl Fn(Vec<u8>) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Result<Pty, String> {
+        if crate::dry::held("shell") {
+            return Err("held".into());
+        }
         unsafe {
             let (mut in_read, mut in_write, mut out_read, mut out_write) = (HANDLE::default(), HANDLE::default(), HANDLE::default(), HANDLE::default());
             CreatePipe(&mut in_read, &mut in_write, None, 0).map_err(|e| e.message().to_string())?;

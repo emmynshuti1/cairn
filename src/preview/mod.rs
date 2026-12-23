@@ -18,6 +18,7 @@ pub mod scene;
 pub mod sheet;
 pub mod text;
 pub mod textdoc;
+pub mod thumb;
 
 use std::path::Path;
 

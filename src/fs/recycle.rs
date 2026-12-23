@@ -23,12 +23,30 @@ pub fn has_recycle_bin(path: &Path) -> bool {
     t == 3 // DRIVE_FIXED
 }
 
+/// SHFileOperation has error codes of its own besides the usual ones.
+#[cfg(windows)]
+fn describe_shell_error(code: i32) -> String {
+    match code {
+        0x78 | 0x05 => "access denied".into(),
+        0x7C | 0x02 | 0x03 => "not found".into(),
+        0x79 | 0xCE => "path too long".into(),
+        0x20 | 0x21 => "in use by another program".into(),
+        0x75 | 0x4C7 => "cancelled".into(),
+        0x70 => "disk full".into(),
+        _ => format!("the Recycle Bin reported error {code:#x}"),
+    }
+}
+
 /// Sends the given items to the Recycle Bin in one shell operation.
 /// Returns Err with a message if the shell reports failure or aborts.
 #[cfg(windows)]
 pub fn send_to_recycle_bin(items: &[PathBuf]) -> Result<(), String> {
+    if crate::dry::held(format!("recycle {} items", items.len())) {
+        return Ok(());
+    }
     use windows::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
     use windows::core::PCWSTR;
+    items.iter().for_each(|p| super::watcher::let_go(p));
     if items.is_empty() {
         return Ok(());
     }
@@ -67,7 +85,7 @@ pub fn send_to_recycle_bin(items: &[PathBuf]) -> Result<(), String> {
     };
     let r = unsafe { SHFileOperationW(&mut op) };
     if r != 0 {
-        return Err(format!("The Recycle Bin operation failed (code {r:#x})."));
+        return Err(describe_shell_error(r));
     }
     if op.fAnyOperationsAborted.as_bool() {
         return Err("The operation was cancelled.".into());
@@ -190,6 +208,9 @@ pub fn list_all() -> Vec<RecycledItem> {
 /// item comes back as "name (2)" instead of overwriting it. Returns the
 /// path it was restored to.
 pub fn restore_item(item: &RecycledItem) -> Result<PathBuf, String> {
+    if crate::dry::held("restore") {
+        return Err("held".into());
+    }
     let target = if paths::exists_no_follow(&item.original) {
         let parent = item.original.parent().unwrap_or(Path::new("")).to_path_buf();
         paths::unique_target(&parent, &super::entry::display_name(&item.original), item.data_file.is_dir())
@@ -206,6 +227,9 @@ pub fn restore_item(item: &RecycledItem) -> Result<PathBuf, String> {
 
 /// Deletes one recycled item for good (cannot be undone).
 pub fn delete_item(item: &RecycledItem) -> Result<(), String> {
+    if crate::dry::held("delete for good") {
+        return Err("held".into());
+    }
     super::jobs::delete_permanently(&item.data_file).map_err(|e| super::listing::short_error(&e))?;
     let _ = std::fs::remove_file(&item.info_file);
     Ok(())
@@ -214,6 +238,9 @@ pub fn delete_item(item: &RecycledItem) -> Result<(), String> {
 /// Empties the Recycle Bin on all drives (cannot be undone).
 #[cfg(windows)]
 pub fn empty_all() -> Result<(), String> {
+    if crate::dry::held("empty the Recycle Bin") {
+        return Ok(());
+    }
     use windows::Win32::UI::Shell::SHEmptyRecycleBinW;
     use windows::core::PCWSTR;
     const SHERB_NOCONFIRMATION: u32 = 1;

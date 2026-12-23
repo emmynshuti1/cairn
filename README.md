@@ -4,9 +4,19 @@
 
 Cairn keeps the familiar Windows way of browsing files and fixes what Explorer gets wrong: it never freezes on slow drives, it queues and reports file operations instead of failing halfway, it never overwrites anything silently, it shows what's using your disk, it previews source code and PDFs without add-ons, and it speaks the path formats developers actually paste.
 
-![A Word document previewed in Cairn](docs/images/preview-word.png)
+![Columns: every folder opens beside the last](docs/images/column-view.png)
+
+| Two folders and a preview, side by side | Thumbnails of what is really inside | Go to any file by name |
+| --- | --- | --- |
+| ![Split view with preview and terminal](docs/images/three-panes.png) | ![Thumbnails](docs/images/thumbnails.png) | ![Go to anything](docs/images/go-to.png) |
 
 **[Download Cairn](https://github.com/emmynshuti1/cairn/releases/latest)** for Windows 10/11 or Linux (x64). The Windows installer isn't code-signed, so SmartScreen may show *Windows protected your PC*; compare the file with `SHA256SUMS.txt` before choosing *More info → Run anyway*.
+
+**If Windows blocks Cairn in Documents or Pictures:** with *Controlled folder access* (ransomware protection) switched on, Windows lets only apps it trusts change those folders. Cairn then says so and opens the right page of Windows Security, where you can allow `cairn.exe` once.
+
+| Home, with a picture of the hour | Settings → Accessibility | High contrast |
+| --- | --- | --- |
+| ![Home](docs/images/home.png) | ![Accessibility settings](docs/images/accessibility.png) | ![High contrast](docs/images/high-contrast.png) |
 
 | Slides, with the Nord theme | Personalize | Shells |
 | --- | --- | --- |
@@ -21,6 +31,11 @@ Cairn keeps the familiar Windows way of browsing files and fixes what Explorer g
 | | |
 | --- | --- |
 | **Tabs and split view** | Tabs in each of two panes, F5/Shift+F5 to copy/move to the other pane, saved *workspaces*, session restore. |
+| **Columns** | Every folder opens beside the last, as far as you go; the view scrolls along. ← and → walk through them (Ctrl+Shift+4). |
+| **Fits every window** | Two folders, preview, sidebar and terminal share any window size. What has no room scrolls instead of being cut off, the pane you use comes into view, and everything grows with the text size. |
+| **Zoom** | Ctrl + mouse wheel, Ctrl+= and Ctrl+− make the whole window larger or smaller, from 50 % to 300 %; Ctrl+0 goes back. |
+| **For more people** | High contrast, bold text, larger buttons, the text size of your system, colours that everyone can tell apart, less movement, single click, reading aloud, and every button within reach of the keyboard. |
+| **Real thumbnails** | Word, Excel, PowerPoint, OpenDocument, PDF, SVG, CSV, Markdown and source code show their contents in the icon view. Cairn draws them itself; Office isn't needed. |
 | **Never blocks** | Folders load on a background thread and stream in; slow or disconnected drives can't freeze the window. |
 | **Safe operations** | One queue with pause/resume/cancel, speed and time left; failed items are skipped and listed with *Retry*; conflicts ask *Skip / Keep both / Replace*, and Replace sends the old file to the Recycle Bin first. |
 | **Honest undo** | Operation history with Undo only where a change is truly reversible (rename, move, copy, new item, Recycle Bin). Undo re-checks the disk first and refuses with a reason if things changed. |
@@ -38,7 +53,8 @@ Cairn keeps the familiar Windows way of browsing files and fixes what Explorer g
 | **Yours to personalize** | 13 colour themes, any accent colour, folder colours, fonts, text size, corners, icon sizes, a background picture, and a choice of what the sidebar, Home and command bar show and how Cairn opens. |
 | **One key away** | Ctrl+Alt+E opens Cairn from anywhere, even when it is closed; optionally Win+E opens Cairn instead of File Explorer. Starting it again brings back the open window. |
 | **Developer tools** | Git status in lists and status bar (read-only); the address bar accepts `C:/x`, `"C:\x"`, `%VAR%`, `$env:VAR`, `~`, `/c/x`, `/mnt/c/x`, `file:///…`; *Copy path as* Windows/quoted/POSIX/WSL/URI/escaped; a command runner with live output; mouse support in the terminal. |
-| **Keyboard first** | Every command in a palette (Ctrl+Shift+P); every shortcut remappable in Settings with conflict warnings. |
+| **Go to anything** | Ctrl+Shift+P finds any file or folder on an indexed drive as you type, next to every command. Enter opens, Ctrl+Enter shows it in its folder. |
+| **Keyboard first** | Menus, lists and dialogs work without a mouse; every shortcut can be changed in Settings, with conflict warnings. |
 | **Fits in** | Copy/cut/paste interoperate with Explorer and other apps through the Windows clipboard; drag files in from Explorer and out to any app; the full Windows context menu (including *Send to*) is one click away (*More options*); OneDrive online-only files are marked and never downloaded behind your back. |
 | **Find anything** | Folder sizes fill in automatically, views are remembered per folder, and *Index whole drive* lists every file with size and date for instant searching. The index keeps itself up to date and needs no administrator approval. |
 
@@ -47,7 +63,7 @@ See [docs/PRODUCT_IMPROVEMENTS.md](docs/PRODUCT_IMPROVEMENTS.md) for the reasoni
 ## Install
 
 * **Installer:** run `cairn-setup.exe` from the [releases page](https://github.com/emmynshuti1/cairn/releases/latest). It installs for your user account into `%LOCALAPPDATA%\Programs\Cairn` (no administrator rights), adds a Start menu shortcut, an *Apps & features* entry and optionally *Open in Cairn* on folders. Uninstall from *Apps & features*; your settings are kept. Options (`/x` or `--x`): `silent`, `dry-run`, `dir=<folder>`, `no-context-menu`, `log=<file>`, `uninstall`.
-* **Linux:** unpack `cairn-0.4.0-linux-x86_64.tar.gz` and run `./install.sh` (installs for your user only).
+* **Linux:** unpack `cairn-0.6.0-linux-x86_64.tar.gz` and run `./install.sh` (installs for your user only).
 * **macOS:** no download yet. The automatic tests pass on an Apple-silicon Mac, but nobody has used Cairn on one by hand, and the app isn't notarised by Apple.
 * **Portable:** copy `cairn.exe` anywhere. Put an empty file named `cairn.portable` next to it to keep settings in a `data` folder beside the executable instead of `%APPDATA%\Cairn`.
 

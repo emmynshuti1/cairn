@@ -57,6 +57,9 @@ pub fn pointer_left_window() -> bool {
 }
 
 pub fn drag_out(owner: isize, paths: &[PathBuf]) -> Result<DragOutcome, String> {
+    if crate::dry::held("drag out") {
+        return Err("held".into());
+    }
     if paths.is_empty() {
         return Ok(DragOutcome::Cancelled);
     }

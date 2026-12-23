@@ -5,6 +5,10 @@ export global Theme {
     in-out property <bool> dark: true;
     in property <bool> compact: false;
     in property <float> text-scale: 1;      // Settings → Personalize → Text size
+    in property <bool> strong;              // high contrast: thicker lines, no scenery
+    in property <bool> bold;                // Settings → Accessibility → Bold text
+    in property <bool> roomy;               // larger things to click
+    in property <bool> safe-colours;        // told apart with any colour vision
     in property <float> corner-scale: 1;    // 0 square, 1 rounded, 1.7 extra round
     in property <string> font-family: "Segoe UI Variable Text";
     in property <string> mono-family: "Cascadia Mono";
@@ -28,10 +32,11 @@ export global Theme {
     in property <color> pressed: #2E343B;
     out property <color> selection: accent.with-alpha(dark ? 0.26 : 0.17);
     out property <color> selection-strong: accent.with-alpha(dark ? 0.38 : 0.26);
-    out property <color> focus-ring: accent;
-    out property <color> danger: dark ? #F0675D : #C8372D;
-    out property <color> warning: dark ? #E8B04A : #A86E00;
-    out property <color> success: dark ? #4CC38A : #1E8A57;
+    out property <color> focus-ring: strong ? (dark ? #FFE14D : #0A3DFF) : accent;
+    // Red and green become orange and blue for eyes that can't tell them apart.
+    out property <color> danger: safe-colours ? (dark ? #FF9A4D : #B34700) : dark ? #F0675D : #C8372D;
+    out property <color> warning: safe-colours ? (dark ? #F5D65B : #7A6200) : dark ? #E8B04A : #A86E00;
+    out property <color> success: safe-colours ? (dark ? #6CB8FF : #0A62B5) : dark ? #4CC38A : #1E8A57;
     out property <color> scrim: #00000080;
     out property <color> shadow: dark ? #000000A0 : #1B1F2440;
 
@@ -88,11 +93,13 @@ export global Theme {
     out property <length> font-display: 28px * text-scale;
 
     // Metrics
-    property <float> grow: max(1, text-scale);
+    out property <float> grow: max(1, text-scale) * (roomy ? 1.22 : 1);
     out property <length> row-height: (compact ? 24px : 29px) * grow;
     out property <length> control-height: (compact ? 28px : 32px) * grow;
     out property <length> radius: 6px * corner-scale;
     out property <length> radius-large: 10px * corner-scale;
     out property <length> sidebar-row: (compact ? 26px : 30px) * grow;
     out property <length> icon-size: 16px * grow;
+    out property <length> tab-height: 34px * grow;
+    out property <length> head-height: 28px * grow;   // column titles, status bar
 }

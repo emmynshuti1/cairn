@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use slint::{Image, Model, ModelNotify, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString};
 
@@ -93,6 +94,9 @@ pub struct FileListModel {
     lasso_base: RefCell<Option<HashSet<usize>>>,
     notify: ModelNotify,
     thumbs: Rc<ThumbCache>,
+    /// What came into the open folder with the last refresh, and when: such
+    /// rows light up once.
+    fresh: RefCell<(HashSet<PathBuf>, Option<Instant>)>,
 }
 
 impl FileListModel {
@@ -112,6 +116,7 @@ impl FileListModel {
             lasso_base: RefCell::new(None),
             notify: ModelNotify::default(),
             thumbs,
+            fresh: RefCell::default(),
         })
     }
 
@@ -120,24 +125,52 @@ impl FileListModel {
     /// Replaces all entries. Selection is kept for paths that still exist
     /// (and `select` paths are selected in addition).
     pub fn set_entries(&self, entries: Vec<Entry>, select: &[PathBuf]) {
-        let previously: HashSet<PathBuf> = self.selected_entries().into_iter().map(|e| e.path).collect();
-        let focused_path = self.focused_entry().map(|e| e.path);
+        // What has just been made, pasted or renamed is selected instead of
+        // what was, not with it: Delete would take both.
+        let wanted = |e: &Entry| select.iter().any(|s| cairn::fs::paths::eq_ignore_case(s, &e.path));
+        let instead = !select.is_empty() && entries.iter().any(wanted);
+        let previously: HashSet<PathBuf> = if instead { HashSet::new() } else { self.selected_entries().into_iter().map(|e| e.path).collect() };
+        let focused_path = self.focused_entry().map(|e| e.path).filter(|_| !instead);
         let mut sel = HashSet::new();
         let mut focus_entry = None;
         for (i, e) in entries.iter().enumerate() {
-            if previously.contains(&e.path) || select.iter().any(|s| cairn::fs::paths::eq_ignore_case(s, &e.path)) {
+            if previously.contains(&e.path) || wanted(e) {
                 sel.insert(i);
             }
             if focused_path.as_ref() == Some(&e.path) || select.first().is_some_and(|s| cairn::fs::paths::eq_ignore_case(s, &e.path)) {
                 focus_entry = Some(i);
             }
         }
+        self.mark_fresh(&entries);
         *self.entries.borrow_mut() = entries;
         *self.selected.borrow_mut() = sel;
         self.rebuild_view();
         self.focus.set(focus_entry.and_then(|ei| self.view.borrow().iter().position(|&x| x == ei)));
         self.anchor.set(self.focus.get());
         self.notify.reset();
+    }
+
+    /// Only for a refresh of the same folder that brought some items, not for
+    /// opening another one.
+    fn mark_fresh(&self, now: &[Entry]) {
+        let before = self.entries.borrow();
+        let same = before.first().zip(now.first()).is_some_and(|(a, b)| a.path.parent() == b.path.parent());
+        if !same || self.opts.borrow().search_mode {
+            self.fresh.take();
+            return;
+        }
+        let known: HashSet<&PathBuf> = before.iter().map(|e| &e.path).collect();
+        let new: HashSet<PathBuf> = now.iter().filter(|e| !known.contains(&e.path)).take(201).map(|e| e.path.clone()).collect();
+        if new.len() > 200 {
+            self.fresh.take();
+        } else if !new.is_empty() {
+            *self.fresh.borrow_mut() = (new, Some(Instant::now()));
+        }
+    }
+
+    pub fn is_fresh(&self, path: &Path) -> bool {
+        let f = self.fresh.borrow();
+        f.1.is_some_and(|at| at.elapsed() < Duration::from_millis(1200)) && f.0.contains(path)
     }
 
     pub fn append_entries(&self, more: Vec<Entry>) {
@@ -383,18 +416,34 @@ impl FileListModel {
             starts.push(0);
         }
         let mut lines = Vec::new();
+        let mut above = 0;
         for (i, &s) in starts.iter().enumerate() {
             let end = starts.get(i + 1).copied().unwrap_or(n);
             let mut at = s;
             while at < end {
                 let head = if at == s { self.group_at(s) } else { None };
                 let (title, size) = head.unwrap_or_default();
-                lines.push(GridLine { start: at as i32, count: (end - at).min(cols) as i32, group: title.into(), group_count: size as i32 });
+                above += (at == s && size > 0) as i32;
+                lines.push(GridLine { start: at as i32, count: (end - at).min(cols) as i32, group: title.into(), group_count: size as i32, above });
                 at += cols;
             }
         }
         *self.grid.borrow_mut() = lines;
         self.grid_notify.reset();
+    }
+
+    /// The row at a height of the list, its group's title included.
+    pub fn row_at(&self, y: f32, row_h: f32, head_h: f32) -> usize {
+        let groups = self.groups.borrow();
+        // Where a row begins: the titles of the groups before its own.
+        let begins = |r: usize| r as f32 * row_h + groups.partition_point(|g| g.0 < r) as f32 * head_h;
+        last_that(self.view.borrow().len(), |r| begins(r) <= y)
+    }
+
+    /// The same for the lines of the grid.
+    pub fn line_at(&self, y: f32, tile_h: f32, head_h: f32) -> usize {
+        let grid = self.grid.borrow();
+        last_that(grid.len(), |l| l as f32 * tile_h + (grid[l].above - !grid[l].group.is_empty() as i32) as f32 * head_h <= y)
     }
 
     fn grid_line_of(&self, row: usize) -> usize {
@@ -706,6 +755,7 @@ impl Model for FileListModel {
             cells: crate::app::vec_model(cells),
             group: group.into(),
             group_count: group_count as i32,
+            above: self.headers_until(row) as i32,
             tags: e.tags as i32,
             git: e.git as i32,
             name: SharedString::from(name),
@@ -721,12 +771,28 @@ impl Model for FileListModel {
             dimmed: e.is_hidden() || self.cut.borrow().contains(&e.path),
             focused: self.focus.get() == Some(row),
             cloud: cairn::fs::entry::cloud_state(e.attrs),
+            fresh: self.is_fresh(&e.path),
         })
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
         &self.notify
     }
+}
+
+/// The last of `n` things in a row for which `holds`; it does for the first
+/// ones and not for the others. 0 if it does for none.
+pub fn last_that(n: usize, holds: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if holds(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo.saturating_sub(1)
 }
 
 /// The grid's lines as a Slint model.
@@ -746,7 +812,7 @@ impl Model for GridModel {
 }
 
 fn wants_thumbnail(cat: Category) -> bool {
-    matches!(cat, Category::Image | Category::Video | Category::Pdf | Category::Document | Category::Presentation | Category::Spreadsheet | Category::Font)
+    matches!(cat, Category::Image | Category::Video | Category::Pdf | Category::Document | Category::Presentation | Category::Spreadsheet | Category::Font | Category::Code | Category::Text)
 }
 
 /// Files whose icon is part of their identity: programs, shortcuts, icons.
@@ -789,7 +855,7 @@ impl ThumbCache {
             pending: RefCell::new(HashSet::new()),
             icon_by_ext: RefCell::new(HashMap::new()),
             requester: Box::new(requester),
-            capacity: 600,
+            capacity: 400,
         })
     }
 
@@ -937,5 +1003,53 @@ impl Model for HexModel {
     }
     fn model_tracker(&self) -> &dyn ModelTracker {
         &()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(names: &[(&str, bool)], group: Option<Col>) -> Rc<FileListModel> {
+        let m = FileListModel::new(ThumbCache::new(|_| {}));
+        m.set_options(|o| o.group = group);
+        let entries = names.iter().map(|(n, d)| Entry { name: n.to_string(), path: PathBuf::from(format!("C:/t/{n}")), is_dir: *d, category: cairn::fs::entry::classify(n), ..Default::default() }).collect();
+        m.set_entries(entries, &[]);
+        m
+    }
+
+    /// Rows with group titles: what is at a height is what is drawn there.
+    #[test]
+    fn rows_lie_where_they_are_drawn() {
+        let many: Vec<(String, bool)> = (0..200).map(|i| (format!("{} file {i:03}.{}", ['a', 'b', 'k', 'z'][i % 4], ["txt", "png", "rs"][i % 3]), false)).collect();
+        let names: Vec<(&str, bool)> = many.iter().map(|(n, d)| (n.as_str(), *d)).collect();
+        for group in [None, Some(Col::Extension), Some(Col::Name)] {
+            let m = list(&names, group);
+            let (row_h, head_h) = (29.0, 30.0);
+            let mut y = 0.0;
+            for r in 0..m.visible_count() {
+                let row = m.row_data(r).unwrap();
+                let own = !row.group.is_empty() as i32;
+                // The place the list gives it in Slint.
+                assert_eq!(r as f32 * row_h + (row.above - own) as f32 * head_h, y);
+                let high = row_h + own as f32 * head_h;
+                assert_eq!((m.row_at(y, row_h, head_h), m.row_at(y + high - 1.0, row_h, head_h)), (r, r));
+                y += high;
+            }
+            assert_eq!(m.row_at(-50.0, row_h, head_h), 0);
+            assert_eq!(m.row_at(y + 5000.0, row_h, head_h), m.visible_count() - 1);
+            m.set_grid_cols(7);
+            let g = GridModel(m.clone());
+            let mut y = 0.0;
+            for l in 0..g.row_count() {
+                let line = g.row_data(l).unwrap();
+                let own = !line.group.is_empty() as i32;
+                assert_eq!(l as f32 * 126.0 + (line.above - own) as f32 * head_h, y);
+                assert_eq!(m.line_at(y, 126.0, head_h), l);
+                y += 126.0 + own as f32 * head_h;
+                assert_eq!(m.line_at(y - 1.0, 126.0, head_h), l);
+            }
+        }
+        assert_eq!(last_that(0, |_| true), 0);
     }
 }

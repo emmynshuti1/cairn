@@ -4,6 +4,9 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { TipArea } from "tooltip.slint";
+import { Motion, TabStop, Dots, Layers } from "motion.slint";
+import { FocusRequest } from "state.slint";
+export { Motion, TabStop }
 
 export component Glyph inherits Image {
     in property <color> tint: Theme.text-muted;
@@ -15,6 +18,8 @@ export component Glyph inherits Image {
 }
 
 export component IconButton inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in property <image> icon;
     in property <string> tooltip;
     in property <bool> enabled: true;
@@ -30,16 +35,20 @@ export component IconButton inherits Rectangle {
     height: size;
     border-radius: Theme.radius;
     background: !enabled ? transparent : touch.pressed ? Theme.pressed : checked ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Motion.quick; }
     accessible-role: button;
     accessible-label: tooltip;
     accessible-enabled: enabled;
     accessible-checked: checked;
     accessible-action-default => { if enabled { clicked(); } }
+    in property <bool> reachable: true;        // with Tab
 
+    if root.reachable: TabStop { over: root.over; tip: true; name: root.tooltip; active: root.enabled; radius: root.border-radius; pressed => { root.clicked(); } }
     Glyph {
         source: icon;
-        width: glyph-size;
-        height: glyph-size;
+        width: glyph-size - (touch.pressed && root.enabled ? 2px : 0px);
+        height: self.width;
+        animate width { duration: Motion.quick; easing: Motion.spring; }
         tint: !root.enabled ? Theme.text-faint.with-alpha(0.5) : root.checked ? Theme.accent : root.tint;
     }
     // Hover works even when disabled, so the tooltip still explains the button.
@@ -53,6 +62,8 @@ export component IconButton inherits Rectangle {
 
 // Command-bar button: icon with an optional text label.
 export component ToolButton inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in property <image> icon;
     in property <string> label;
     in property <string> tooltip: label;
@@ -60,17 +71,21 @@ export component ToolButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> checked: false;
     in property <bool> danger: false;
+    in property <int> region;
     callback clicked();
 
     height: Theme.control-height;
     min-width: Theme.control-height;
     border-radius: Theme.radius;
     background: !enabled ? transparent : touch.pressed ? Theme.pressed : checked ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Motion.quick; }
     accessible-role: button;
     accessible-label: tooltip;
     accessible-enabled: enabled;
+    accessible-checked: checked;
     accessible-action-default => { if enabled { clicked(); } }
 
+    TabStop { over: root.over; tip: true; name: root.tooltip; region: root.region; active: root.enabled; radius: root.border-radius; pressed => { root.clicked(); } }
     HorizontalLayout {
         padding-left: show-label ? 8px : 0px;
         padding-right: show-label ? 10px : 0px;
@@ -78,7 +93,9 @@ export component ToolButton inherits Rectangle {
         alignment: center;
         Glyph {
             source: root.icon;
-            y: (parent.height - self.height) / 2;
+            // Dips while it is held down.
+            y: (parent.height - self.height) / 2 + (touch.pressed && root.enabled ? 1.5px : 0px);
+            animate y { duration: Motion.quick; easing: Motion.spring; }
             tint: !root.enabled ? Theme.text-faint.with-alpha(0.5) : root.danger ? Theme.danger : root.checked ? Theme.accent : Theme.text-muted;
         }
         if root.show-label: Text {
@@ -96,7 +113,11 @@ export component ToolButton inherits Rectangle {
 }
 
 export component TextButton inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in property <string> text;
+    // Its name in words, where the text is only a sign.
+    in property <string> say: text;
     in property <bool> primary: false;
     in property <bool> danger: false;
     in property <bool> enabled: true;
@@ -106,6 +127,7 @@ export component TextButton inherits Rectangle {
 
     height: Theme.control-height;
     min-width: max(84px, row.preferred-width + 28px);
+    horizontal-stretch: 0;
     border-radius: Theme.radius;
     border-width: primary || danger ? 0px : 1px;
     border-color: Theme.border-strong;
@@ -113,18 +135,22 @@ export component TextButton inherits Rectangle {
         : danger ? (touch.pressed ? Theme.danger.darker(0.25) : touch.has-hover ? Theme.danger.darker(0.1) : Theme.danger)
         : primary ? (touch.pressed ? Theme.accent-strong.darker(0.15) : touch.has-hover ? Theme.accent-strong : Theme.accent)
         : (touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.surface);
+    animate background { duration: Motion.quick; }
     accessible-role: button;
-    accessible-label: text;
+    accessible-label: say;
     accessible-enabled: enabled;
     accessible-action-default => { if enabled { clicked(); } }
 
+    TabStop { over: root.over; name: root.say; active: root.enabled; radius: root.border-radius; pressed => { root.clicked(); } }
     row := HorizontalLayout {
+        y: touch.pressed ? 1px : 0px;
+        animate y { duration: Motion.quick; }
         alignment: center;
         spacing: 6px;
         if root.has-icon: Glyph {
             source: root.icon;
             y: (parent.height - self.height) / 2;
-            tint: root.primary || root.danger ? Theme.on-accent : Theme.text-muted;
+            tint: !root.enabled ? Theme.text-faint : root.primary || root.danger ? Theme.on-accent : Theme.text-muted;
         }
         Text {
             text: root.text;
@@ -143,6 +169,8 @@ export component TextButton inherits Rectangle {
 
 // Pill used for filters and toggles.
 export component Chip inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in property <string> text;
     in property <bool> active: false;
     in property <image> icon;
@@ -150,16 +178,18 @@ export component Chip inherits Rectangle {
     in property <bool> dropdown: false;
     callback clicked();
 
-    height: 28px;
+    height: 28px * Theme.grow;
     width: row.preferred-width + 22px;
     border-radius: 14px;
     border-width: 1px;
     border-color: active ? Theme.accent : Theme.border-strong;
     background: active ? Theme.selection : touch.has-hover ? Theme.hover : Theme.surface;
+    animate background, border-color { duration: Motion.quick; }
     accessible-role: button;
     accessible-label: text;
     accessible-checked: active;
     accessible-action-default => { clicked(); }
+    TabStop { over: root.over; name: root.text; radius: root.border-radius; pressed => { root.clicked(); } }
 
     row := HorizontalLayout {
         alignment: center;
@@ -203,7 +233,7 @@ export component ProgressBar inherits Rectangle {
         height: parent.height;
         border-radius: parent.border-radius;
         background: root.bar-color;
-        animate width { duration: 180ms; }
+        animate width { duration: Motion.normal; easing: ease-out; }
     }
     if root.value < 0: Rectangle {
         property <float> phase: Math.mod(animation-tick() / 1.4s, 1.0);
@@ -222,21 +252,29 @@ export component UsageBar inherits Rectangle {
     height: 5px;
     border-radius: 2.5px;
     background: Theme.border;
+    // Fills when it appears.
+    property <float> filled: Motion.on ? 0 : 1;
+    animate filled { duration: Motion.slow * 2; easing: Motion.settle; }
+    init => { self.filled = 1; }
     Rectangle {
         x: 0;
-        width: parent.width * clamp(root.value, 0, 1);
+        width: parent.width * clamp(root.value, 0, 1) * root.filled;
         border-radius: parent.border-radius;
         background: root.warn ? Theme.danger : Theme.accent;
     }
 }
 
 export component Card inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in property <bool> interactive: false;
     out property <bool> hovered: touch.has-hover;
     callback clicked();
     callback right-clicked(x: length, y: length);
     border-radius: Theme.radius-large;
     background: interactive && touch.has-hover ? Theme.hover : Theme.surface;
+    animate background, border-color { duration: Motion.quick; }
+    in property <string> name;
     border-width: 1px;
     border-color: interactive && touch.has-hover ? Theme.border-strong : Theme.border;
     touch := TouchArea {
@@ -248,6 +286,12 @@ export component Card inherits Rectangle {
                 root.right-clicked(self.mouse-x, self.mouse-y);
             }
         }
+    }
+    if root.interactive: Rectangle {
+        accessible-role: button;
+        accessible-label: root.name;
+        accessible-action-default => { root.clicked(); }
+        TabStop { over: root.over; name: root.name; radius: root.border-radius; pressed => { root.clicked(); } }
     }
     @children
 }
@@ -271,6 +315,8 @@ export component VLine inherits Rectangle {
 
 // Text input with Cairn styling (used for the address bar, filters and search).
 export component Field inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
     in property <image> icon;
@@ -285,7 +331,7 @@ export component Field inherits Rectangle {
     callback accepted(text: string);
     callback escape();
     callback key(event: KeyEvent) -> EventResult;
-    public function focus-input() { input.focus(); input.select-all(); }
+    public function focus-input() { FocusRequest.claimed = FocusRequest.list-token; input.focus(); input.select-all(); }
     public function select-all() { input.select-all(); }
     public function set-selection(a: int, b: int) { input.set-selection-offsets(a, b); }
 
@@ -294,9 +340,18 @@ export component Field inherits Rectangle {
     background: input.has-focus ? Theme.surface : Theme.surface-alt;
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : Theme.border;
+    animate background, border-color { duration: Motion.quick; }
+    // Rests while one of Cairn's windows lies over it, so that Tab stays there.
+    // Counts as in front until it knows better: a field may be given the
+    // keyboard before its own `init` has run.
+    property <int> born: root.over ? 1000 : 0;
+    init => { if self.over { self.born = Layers.top; } }
+    in property <string> name;                  // what it is for, if the placeholder doesn't say
+    property <string> accessible-name: name != "" ? name : placeholder;
     accessible-role: text-input;
-    accessible-label: placeholder;
-    accessible-value: text;
+    accessible-label: accessible-name;
+    // Never a password.
+    accessible-value: password ? "" : text;
 
     HorizontalLayout {
         padding-left: has-icon ? 8px : 10px;
@@ -309,12 +364,15 @@ export component Field inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
         FocusScope {
+            // Only listens for keys: the text field inside is the stop.
+            focus-on-tab-navigation: false;
             key-pressed(e) => {
                 if e.text == Key.Escape { root.escape(); return accept; }
                 return root.key(e);
             }
             Rectangle {
                 input := TextInput {
+                    enabled: root.born >= Layers.top;
                     accessible-role: none;
                     color: Theme.text;
                     font-size: root.font-size;
@@ -325,6 +383,7 @@ export component Field inherits Rectangle {
                     selection-foreground-color: Theme.text;
                     edited => { root.edited(self.text); }
                     accepted => { root.accepted(self.text); }
+                    changed has-focus => { if self.has-focus { let was-y = self.absolute-position.y; FocusRequest.nudge = 1px; FocusRequest.at(self.absolute-position.x, was-y, self.height, self.absolute-position.y != was-y); FocusRequest.nudge = 0px; FocusRequest.reached(root.accessible-name); } }
                 }
                 Text {
                     visible: input.text == "";
@@ -339,7 +398,7 @@ export component Field inherits Rectangle {
                 }
             }
         }
-        if root.clearable && input.text != "": IconButton {
+        if root.clearable && input.text != "": IconButton { over: root.over;
             icon: Icons.close;
             size: 22px;
             glyph-size: 12px;
@@ -350,29 +409,80 @@ export component Field inherits Rectangle {
     }
 }
 
-// Segmented control (e.g. view mode, settings choices).
+// Segmented control (e.g. view mode, settings choices). The marker glides to
+// the choice.
 export component Segmented inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in property <[string]> options;
-    in-out property <int> selected;
+    in property <int> selected;
+    // What is being chosen, for the keyboard and screen readers.
+    in property <string> name;
     callback changed-to(index: int);
     height: Theme.control-height;
+    horizontal-stretch: 0;
+    accessible-role: radio-group;
+    accessible-label: root.name;
     border-radius: Theme.radius;
     background: Theme.surface-alt;
     border-width: 1px;
     border-color: Theme.border;
+    property <length> mark-x;
+    property <length> mark-w;
+    property <bool> placed;              // no gliding before it has a place
+    function choose(i: int) {
+        if i >= 0 && i < root.options.length && i != root.selected {
+            root.placed = true;
+            // Not assigned here: that would cut the tie to where the choice
+            // is kept. Whoever uses this puts it there.
+            root.changed-to(i);
+        }
+    }
+    if root.mark-w > 0px: Rectangle {
+        x: root.mark-x;
+        width: root.mark-w;
+        y: 2px;
+        height: parent.height - 4px;
+        animate x, width { duration: root.placed ? Motion.normal : 0ms; easing: Motion.settle; }
+        border-radius: Theme.radius - 2px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+    }
+    stop := TabStop { over: root.over;
+        name: root.name != "" ? root.name : root.options[root.selected];
+        radius: root.border-radius;
+        more(e) => {
+            if e.text == Key.LeftArrow { root.choose(root.selected - 1); return accept; }
+            if e.text == Key.RightArrow { root.choose(root.selected + 1); return accept; }
+            return reject;
+        }
+    }
     HorizontalLayout {
         padding: 2px;
         spacing: 2px;
         for opt[i] in root.options: Rectangle {
+            property <bool> on: i == root.selected;
+            function mark() { if self.on { root.mark-x = self.x; root.mark-w = self.width; } }
+            changed on => { self.mark(); }
+            changed x => { self.mark(); }
+            changed width => { self.mark(); }
+            init => { self.mark(); }
             border-radius: Theme.radius - 2px;
-            background: i == root.selected ? Theme.raised : seg-touch.has-hover ? Theme.hover : transparent;
-            border-width: i == root.selected ? 1px : 0px;
-            border-color: Theme.border;
-            min-width: seg-text.preferred-width + 20px;
-            accessible-role: button;
+            background: !self.on && seg-touch.has-hover ? Theme.hover : transparent;
+            animate background { duration: Motion.quick; }
+            // Shortened rather than cut off where there is no room.
+            min-width: 26px;
+            preferred-width: seg-text.preferred-width + 20px;
+            horizontal-stretch: 1;
+            accessible-role: radio-button;
             accessible-label: opt;
             accessible-checked: i == root.selected;
+            accessible-action-default => { root.choose(i); }
             seg-text := Text {
+                x: 4px;
+                width: parent.width - 8px;
+                overflow: elide;
                 text: opt;
                 color: i == root.selected ? Theme.text : Theme.text-muted;
                 font-size: Theme.font-body;
@@ -382,7 +492,7 @@ export component Segmented inherits Rectangle {
             }
             seg-touch := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.selected = i; root.changed-to(i); }
+                clicked => { root.choose(i); }
             }
         }
     }
@@ -390,6 +500,8 @@ export component Segmented inherits Rectangle {
 
 // Toggle row used throughout Settings.
 export component ToggleRow inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in property <string> title;
     in property <string> description;
     in-out property <bool> checked;
@@ -398,7 +510,11 @@ export component ToggleRow inherits Rectangle {
     accessible-role: checkbox;
     accessible-label: title;
     accessible-checked: checked;
-    accessible-action-default => { root.checked = !root.checked; root.toggled(root.checked); }
+    accessible-checkable: true;
+    accessible-action-default => { root.flip(); }
+    function flip() { root.checked = !root.checked; root.toggled(root.checked); }
+    // The whole line switches, not only the small knob.
+    knob := TouchArea { mouse-cursor: pointer; clicked => { root.flip(); } }
     HorizontalLayout {
         padding-top: 8px;
         padding-bottom: 8px;
@@ -406,7 +522,8 @@ export component ToggleRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             spacing: 2px;
-            Text { text: root.title; color: Theme.text; font-size: Theme.font-body; }
+            horizontal-stretch: 1;
+            Text { text: root.title; color: Theme.text; font-size: Theme.font-body; wrap: word-wrap; }
             if root.description != "": Text {
                 text: root.description;
                 color: Theme.text-muted;
@@ -419,41 +536,29 @@ export component ToggleRow inherits Rectangle {
             height: 22px;
             y: (parent.height - self.height) / 2;
             border-radius: 11px;
-            background: root.checked ? Theme.accent : Theme.border-strong;
-            animate background { duration: 120ms; }
+            // In high contrast "off" is an outline, so that it can't be taken for "on".
+            property <bool> hollow: Theme.strong && !root.checked;
+            background: root.checked ? Theme.accent : self.hollow ? Theme.surface : Theme.border-strong;
+            border-width: Theme.strong ? 2px : 0px;
+            border-color: Theme.text;
+            animate background { duration: Motion.quick; }
             Rectangle {
-                width: 16px;
+                width: knob.pressed ? 20px : 16px;
                 height: 16px;
                 border-radius: 8px;
-                background: #FFFFFF;
+                background: parent.hollow ? Theme.text : Theme.strong ? Theme.on-accent : #FFFFFF;
                 y: 3px;
+                // Stretches while it is held, like a real switch.
                 x: root.checked ? parent.width - self.width - 3px : 3px;
-                animate x { duration: 120ms; easing: ease-out; }
+                animate x, width { duration: Motion.normal; easing: Motion.spring; }
             }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.checked = !root.checked; root.toggled(root.checked); }
-            }
+            TabStop { over: root.over; name: root.title; radius: 11px; pressed => { root.flip(); } }
         }
     }
 }
 
-export component Spinner inherits Rectangle {
-    in property <length> size: 16px;
-    width: size;
-    height: size;
-    Path {
-        width: root.size;
-        height: root.size;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        stroke: Theme.accent;
-        stroke-width: 2.4px;
-        commands: "M12 3 A9 9 0 0 1 21 12";
-        transform-rotation: Math.mod(animation-tick() / 1ms, 900) / 900 * 360deg;
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
-    }
-}
+// (The renderer can't turn shapes: the old arc never moved.)
+export component Spinner inherits Dots { }
 
 // Empty / error state block.
 export component EmptyState inherits VerticalLayout {
@@ -467,7 +572,7 @@ export component EmptyState inherits VerticalLayout {
     Glyph {
         source: root.icon;
         width: 40px;
-        height: 40px;
+        height: 40px * Theme.grow;
         tint: root.error ? Theme.danger : Theme.text-faint;
         x: (parent.width - self.width) / 2;
     }

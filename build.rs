@@ -1,5 +1,5 @@
 fn main() {
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into()).with_debug_info(std::env::var_os("CARGO_FEATURE_WALK").is_some());
     slint_build::compile_with_config("ui/app.slint", config).expect("Slint UI failed to compile");
 
     // Icon, version information and application manifest (long paths,

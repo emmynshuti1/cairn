@@ -25,7 +25,7 @@ const FORMAT: i64 = 4;
 pub(super) fn open(db: &Path) -> rusqlite::Result<Connection> {
     let c = Connection::open(db)?;
     c.busy_timeout(Duration::from_secs(20))?;
-    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=16000000;")?;
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version != FORMAT {
         // Older indexes have no sizes, dates or file numbers.
@@ -44,6 +44,7 @@ pub(super) fn open(db: &Path) -> rusqlite::Result<Connection> {
             num INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY, built INTEGER, count INTEGER);
          CREATE TABLE IF NOT EXISTS journal(volume TEXT PRIMARY KEY, id INTEGER NOT NULL, next INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS mending(volume TEXT PRIMARY KEY, id INTEGER NOT NULL, next INTEGER NOT NULL, root TEXT NOT NULL, dir INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS dirs_path ON dirs(path);
          CREATE INDEX IF NOT EXISTS dirs_num ON dirs(num);
          CREATE INDEX IF NOT EXISTS items_dir ON items(dir);
@@ -266,8 +267,11 @@ pub fn rebuild(db: &Path, root: &Path, cancel: &AtomicBool, progress: &dyn Fn(u6
         Ok(())
     })?;
     if let Some((volume, id, next)) = mark {
-        // Another root on the same drive may be behind; the older position counts.
-        tx.execute("INSERT INTO journal(volume, id, next) VALUES(?1, ?2, ?3) ON CONFLICT(volume) DO UPDATE SET next = CASE WHEN id = excluded.id THEN MIN(next, excluded.next) ELSE excluded.next END, id = excluded.id", params![volume, id as i64, next]).map_err(e)?;
+        // Another root on the same drive may be behind; the older position
+        // counts, unless the journal doesn't reach back to it any more: that
+        // would have everything built again and again.
+        let oldest = super::live::oldest(root).unwrap_or(0);
+        tx.execute("INSERT INTO journal(volume, id, next) VALUES(?1, ?2, ?3) ON CONFLICT(volume) DO UPDATE SET next = CASE WHEN id = excluded.id AND next >= ?4 THEN MIN(next, excluded.next) ELSE excluded.next END, id = excluded.id", params![volume, id as i64, next, oldest]).map_err(e)?;
     }
     tx.execute("INSERT OR REPLACE INTO roots(path, built, count) VALUES (?1, ?2, ?3)", params![root_s, to_ms(Some(SystemTime::now())), count as i64]).map_err(e)?;
     tx.commit().map_err(e)?;
@@ -408,6 +412,125 @@ fn add_tree(tx: &Connection, root: &str, top: &Path) -> rusqlite::Result<i64> {
         n += items.len() as i64;
     }
     Ok(n)
+}
+
+/// How many folders are compared and saved at once while mending.
+const MEND: i64 = if cfg!(test) { 1 } else { 400 };
+
+/// Brings all `roots` of a drive up to date when its journal doesn't reach
+/// back far enough: every folder is listed again and only the differences are
+/// written. The index stays searchable. Saved every few hundred folders with
+/// how far it got, so closing Cairn costs nothing: the next call goes on
+/// there. `mark` is the journal's position now; `reaches` tells whether the
+/// journal still reaches back to one from before. An error means "not yet".
+pub fn mend(db: &Path, volume: &str, roots: &[PathBuf], mark: (u64, i64), reaches: &dyn Fn(u64, i64) -> bool, cancel: &AtomicBool) -> Result<bool, String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    let mut conn = open(db).map_err(e)?;
+    let mut names: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+    names.sort();
+    let saved = conn
+        .query_row("SELECT id, next, root, dir FROM mending WHERE volume = ?1", params![volume], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))
+        .ok()
+        // What was compared before is only right if the changes since are known.
+        .filter(|(id, next, root, _)| reaches(*id, *next) && names.contains(root));
+    let (mark, mut at_root, mut at_dir) = match saved {
+        Some((id, next, root, dir)) => ((id, next), root, dir),
+        None => (mark, names.first().cloned().unwrap_or_default(), 0),
+    };
+    let mut any = false;
+    for root_s in &names {
+        if *root_s < at_root {
+            continue;
+        }
+        if *root_s != at_root {
+            (at_root, at_dir) = (root_s.clone(), 0);
+        }
+        let root = Path::new(root_s);
+        loop {
+            if !root.is_dir() {
+                return Err(format!("\"{root_s}\" isn't available.")); // unplugged, not empty
+            }
+            let began = std::time::Instant::now();
+            let tx = conn.transaction().map_err(e)?;
+            let part: Vec<(i64, String)> = tx.prepare_cached("SELECT id, path FROM dirs WHERE root = ?1 AND id > ?2 ORDER BY id LIMIT ?3").map_err(e)?.query_map(params![root_s, at_dir, MEND], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.flatten().collect();
+            let Some(last) = part.last().map(|p| p.0) else { break };
+            for (id, dir) in &part {
+                any |= mend_dir(&tx, root, root_s, *id, dir)?;
+            }
+            at_dir = last;
+            tx.execute("INSERT OR REPLACE INTO mending(volume, id, next, root, dir) VALUES(?1, ?2, ?3, ?4, ?5)", params![volume, mark.0 as i64, mark.1, root_s, at_dir]).map_err(e)?;
+            tx.commit().map_err(e)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            // There is no hurry: the computer has other things to do.
+            std::thread::sleep(began.elapsed().min(Duration::from_secs(1)));
+        }
+    }
+    let tx = conn.transaction().map_err(e)?;
+    tx.execute("INSERT OR REPLACE INTO journal(volume, id, next) VALUES(?1, ?2, ?3)", params![volume, mark.0 as i64, mark.1]).map_err(e)?;
+    tx.execute("DELETE FROM mending WHERE volume = ?1", params![volume]).map_err(e)?;
+    for root_s in &names {
+        tx.execute("UPDATE roots SET built = ?1, count = (SELECT COUNT(*) FROM items i JOIN dirs d ON d.id = i.dir WHERE d.root = roots.path) WHERE path = ?2", params![to_ms(Some(SystemTime::now())), root_s]).map_err(e)?;
+    }
+    tx.commit().map_err(e)?;
+    Ok(any)
+}
+
+/// Compares one folder of the index with the disk.
+fn mend_dir(tx: &Connection, root: &Path, root_s: &str, id: i64, dir: &str) -> Result<bool, String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    let d = Path::new(dir);
+    let Some((num, items)) = list_dir(d) else {
+        if std::fs::symlink_metadata(d).is_ok() {
+            return Ok(false); // there, but it can't be looked into just now
+        }
+        if !root.is_dir() {
+            return Err(format!("\"{root_s}\" isn't available."));
+        }
+        remove_tree(tx, dir).map_err(e)?;
+        return Ok(true);
+    };
+    type Row = (i64, i64, Option<i64>, i64, bool, i64);
+    let mut old: HashMap<String, Row> = tx
+        .prepare_cached("SELECT name, rowid, size, modified, attrs, is_dir, num FROM items WHERE dir = ?1")
+        .map_err(e)?
+        .query_map(params![id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, i64>(5)? != 0, r.get(6)?))))
+        .map_err(e)?
+        .flatten()
+        .collect();
+    let mut fresh: Vec<&Item> = Vec::new();
+    let mut any = false;
+    for i in &items {
+        let now = (i.size as i64, to_ms(i.modified), i.attrs as i64, i.is_dir, i.num as i64);
+        match old.get(&i.name) {
+            Some(o) if (o.1, o.2, o.3, o.4, o.5) == now => {
+                old.remove(&i.name);
+            }
+            // Same thing with another size, date or number.
+            Some(o) if o.4 == i.is_dir => {
+                tx.prepare_cached("UPDATE items SET size = ?1, modified = ?2, attrs = ?3, num = ?4 WHERE rowid = ?5").map_err(e)?.execute(params![now.0, now.1, now.2, now.4, o.0]).map_err(e)?;
+                old.remove(&i.name);
+                any = true;
+            }
+            _ => fresh.push(i),
+        }
+    }
+    // What is left isn't there any more.
+    for (name, o) in &old {
+        tx.prepare_cached("DELETE FROM items WHERE rowid = ?1").map_err(e)?.execute(params![o.0]).map_err(e)?;
+        if o.4 {
+            remove_tree(tx, &d.join(name).to_string_lossy()).map_err(e)?;
+        }
+    }
+    for i in &fresh {
+        add_item(&mut tx.prepare_cached(INSERT_ITEM).map_err(e)?, id, i).map_err(e)?;
+        if i.descend() {
+            add_tree(tx, root_s, &d.join(&i.name)).map_err(e)?;
+        }
+    }
+    tx.prepare_cached("UPDATE dirs SET num = ?1 WHERE id = ?2 AND num <> ?1").map_err(e)?.execute(params![num as i64, id]).map_err(e)?;
+    Ok(any || !old.is_empty() || !fresh.is_empty())
 }
 
 /// Brings a root up to date without a change journal: folders whose date is
@@ -628,6 +751,52 @@ mod tests {
         assert!(find(&db, "old").is_empty());
         assert_eq!(find(&db, "new").len(), 1);
         assert_eq!(roots(&db)[0].2, 3);
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    /// Every kind of difference is found, however often it is interrupted.
+    #[test]
+    fn mending_goes_on_where_it_stopped() {
+        let b = base("mend");
+        let (root, db) = (b.join("root"), b.join("index.db"));
+        for d in ["gone/deep", "renamed", "stays/a", "stays/b"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in ["gone/deep/lost.txt", "renamed/along.txt", "stays/a/grows.txt", "stays/b/same.txt", "stays/b/deleted.txt"] {
+            std::fs::write(root.join(f), b"1").unwrap();
+        }
+        rebuild(&db, &root, &NO, &|_| {}).unwrap();
+        std::fs::remove_dir_all(root.join("gone")).unwrap();
+        std::fs::rename(root.join("renamed"), root.join("stays").join("elsewhere")).unwrap();
+        std::fs::write(root.join("stays/a/grows.txt"), vec![b'x'; 5000]).unwrap();
+        std::fs::remove_file(root.join("stays/b/deleted.txt")).unwrap();
+        std::fs::create_dir_all(root.join("new/deep")).unwrap();
+        std::fs::write(root.join("new/deep/found.txt"), b"1").unwrap();
+        // Closed after every folder: one more is compared each time.
+        let (stop, roots_) = (AtomicBool::new(true), [root.clone()]);
+        let mut rounds = 0;
+        while mend(&db, "X:", &roots_, (7, 100 + rounds), &|id, next| id == 7 && next == 100, &stop).is_err() {
+            rounds += 1;
+            assert!(rounds < 40, "it never ends");
+            // Searching works all the time.
+            assert_eq!(find(&db, "same").len(), 1);
+        }
+        assert!(rounds >= 5);
+        assert_eq!(find(&db, "grows size:>4kb"), [root.join("stays").join("a").join("grows.txt")]);
+        assert_eq!(find(&db, "along"), [root.join("stays").join("elsewhere").join("along.txt")]);
+        assert_eq!(find(&db, "found"), [root.join("new").join("deep").join("found.txt")]);
+        assert!(find(&db, "lost").is_empty() && find(&db, "deleted").is_empty() && find(&db, "gone").is_empty());
+        // As if it had been built anew.
+        let mended = (find(&db, "ext:txt"), roots(&db)[0].2);
+        let c = open(&db).unwrap();
+        assert_eq!(c.query_row("SELECT id, next FROM journal WHERE volume = 'X:'", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap(), (7, 100));
+        let dirs = |c: &Connection| c.query_row("SELECT COUNT(*) FROM dirs", [], |r| r.get::<_, i64>(0)).unwrap();
+        let had = dirs(&c);
+        rebuild(&db, &root, &NO, &|_| {}).unwrap();
+        assert_eq!((find(&db, "ext:txt"), roots(&db)[0].2, dirs(&c)), (mended.0, mended.1, had));
+        // Nothing to do the second time.
+        assert_eq!(mend(&db, "X:", &roots_, (7, 200), &|_, _| true, &NO), Ok(false));
+        drop(c);
         std::fs::remove_dir_all(&b).unwrap();
     }
 

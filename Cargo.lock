@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "cairn"
-version = "0.4.0"
+version = "0.6.0"
 dependencies = [
  "aes",
  "arboard",
@@ -671,6 +671,7 @@ dependencies = [
  "hayro",
  "hayro-interpret",
  "hmac",
+ "i-slint-backend-testing",
  "image",
  "libc",
  "lzma-rust2",
@@ -678,6 +679,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "pbkdf2",
  "regex-lite",
+ "resvg",
  "roxmltree",
  "rusqlite",
  "ruzstd",
@@ -694,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-setup"
-version = "0.4.0"
+version = "0.6.0"
 dependencies = [
  "embed-resource",
  "miniz_oxide 0.8.9",

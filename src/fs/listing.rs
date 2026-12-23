@@ -105,6 +105,20 @@ pub fn describe_io_error(e: &std::io::Error, path: &std::path::Path) -> String {
     }
 }
 
+/// The same for something that couldn't be made: there, "not found" is about
+/// the folder, not about the new item.
+pub fn describe_create_error(e: &std::io::Error, path: &std::path::Path) -> String {
+    let name = display_name(path);
+    let folder = path.parent().map(display_name).unwrap_or_default();
+    match e.raw_os_error() {
+        Some(2) | Some(3) => format!("\"{name}\" couldn't be made: the folder \"{folder}\" can't be found."),
+        Some(5) => format!("\"{name}\" couldn't be made: you don't have permission to change \"{folder}\"."),
+        Some(80) | Some(183) => format!("\"{name}\" already exists in \"{folder}\"."),
+        Some(112) | Some(206) => describe_io_error(e, path),
+        _ => format!("\"{name}\" couldn't be made: {e}"),
+    }
+}
+
 /// Short error text for job failure lists.
 pub fn short_error(e: &std::io::Error) -> String {
     match e.raw_os_error() {

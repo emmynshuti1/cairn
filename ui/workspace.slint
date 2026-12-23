@@ -1,0 +1,210 @@
+// The panes side by side: one or two file panes and the preview.
+//
+// Every pane gets its size from here and never asks for more than it has, so
+// nothing can be pushed out of the window. When all of them don't fit at a
+// usable width, the whole strip scrolls sideways (bar below, Shift+wheel)
+// and moves to the pane that is being used.
+
+import { Motion, Strip, Layers } from "motion.slint";
+import { Theme } from "theme.slint";
+import { PaneData, LayoutData, Bridge, FocusRequest } from "state.slint";
+import { PaneView } from "pane.slint";
+import { PreviewPane } from "preview.slint";
+
+// Vertical drag handle between two regions.
+export component Splitter inherits Rectangle {
+    callback dragged(delta: length);
+    callback released();
+    callback reset();
+    width: 8px;
+    accessible-role: none;
+    Rectangle {
+        width: 2px;
+        border-radius: 1px;
+        background: touch.has-hover || touch.pressed ? Theme.accent.with-alpha(0.6) : transparent;
+    }
+    touch := TouchArea {
+        mouse-cursor: col-resize;
+        moved => { root.dragged(self.mouse-x - self.pressed-x); }
+        double-clicked => { root.reset(); root.released(); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up { root.released(); }
+        }
+    }
+}
+
+export component Workspace inherits Rectangle {
+    clip: true;
+
+    property <length> gap: 8px;
+    property <length> pane-min: 320px;
+    property <length> preview-min: 250px;
+    property <bool> split: PaneData.split;
+    property <bool> preview: LayoutData.preview-visible;
+
+    // Room the file panes need at least, and what that leaves for the preview.
+    property <length> files-min: split ? 2 * pane-min + gap : pane-min;
+    property <length> preview-room: max(preview-min, self.width - files-min - gap);
+    // The files stay the main thing: a little more than half the window at most.
+    property <length> preview-most: max(preview-min, min(preview-room, self.width * 0.52));
+    // "Wide" gives the preview all the room the files can spare; only where
+    // that is little, the panes scroll.
+    property <length> preview-w: !preview ? 0px
+        : LayoutData.preview-wide ? (preview-room >= 520px ? preview-room : max(preview-room, min(760px, self.width - 48px)))
+        : clamp(LayoutData.preview-width, preview-min, preview-most);
+    property <length> preview-part: preview ? preview-w + gap : 0px;
+    property <length> strip-w: max(self.width, files-min + preview-part);
+    property <length> files-w: strip-w - preview-part;
+    property <length> left-w: split ? clamp((files-w - gap) * LayoutData.split-ratio, pane-min, files-w - gap - pane-min) : files-w;
+    property <bool> scrolls: strip-w > self.width + 0.5px;
+    property <length> pane-h: scrolls ? self.height - 12px : self.height;
+
+    function go(x: length) { strip.content-x = -clamp(x, 0px, max(0px, root.strip-w - root.width)); }
+    // Brings a region into view with as little movement as possible.
+    function show(x: length, w: length) {
+        if x < -strip.content-x || w > root.width {
+            go(x);
+        } else if x + w > -strip.content-x + root.width {
+            go(x + w - root.width);
+        }
+    }
+    function show-active() {
+        if PaneData.active-pane == 0 { show(0px, root.left-w); } else { show(root.left-w + root.gap, root.files-w - root.left-w - root.gap); }
+    }
+    property <int> pushed: LayoutData.strip-token;
+    changed pushed => { go(-strip.content-x - LayoutData.strip-delta); }
+    property <int> active: PaneData.active-pane;
+    changed active => { show-active(); }
+    // Tab has reached something in a pane that is out of sight.
+    property <int> rounds: FocusRequest.focus-rounds;
+    changed rounds => {
+        if root.scrolls && Layers.top == 0 && FocusRequest.at-y >= root.absolute-position.y && FocusRequest.at-y < root.absolute-position.y + root.pane-h {
+            if FocusRequest.at-x < root.absolute-position.x + 4px { go(-strip.content-x + FocusRequest.at-x - root.absolute-position.x - 60px); }
+            else if FocusRequest.at-x > root.absolute-position.x + root.width - 60px { go(-strip.content-x + FocusRequest.at-x - root.absolute-position.x - root.width + 120px); }
+        }
+    }
+    changed split => { show-active(); }
+    changed preview => { if self.preview { show(root.files-w + root.gap, root.preview-w); } else { show-active(); } }
+    property <bool> wide: LayoutData.preview-wide;
+    changed wide => { if self.preview && self.wide { show(root.files-w + root.gap, root.preview-w); } else { show-active(); } }
+    // Never leaves an empty edge after the window or a pane was resized.
+    changed strip-w => { go(-strip.content-x); report(); }
+    changed width => { go(-strip.content-x); report(); }
+    changed preview-w => { report(); }
+    init => { report(); }
+    function report() {
+        LayoutData.work-width = root.width;
+        LayoutData.strip-width = root.strip-w;
+        LayoutData.preview-shown = root.preview-w;
+    }
+
+    strip := Strip {
+        interactive: false;
+        width: root.width;
+        height: root.height;
+        content-width: root.strip-w;
+        content-height: root.height;
+        changed content-x => { LayoutData.strip-x = -self.content-x; }
+
+        PaneView {
+            x: 0px;
+            y: 0px;
+            width: root.left-w;
+            height: root.pane-h;
+            state: PaneData.left;
+            search: PaneData.left-search;
+            storage: PaneData.left-storage;
+            dups: PaneData.left-dups;
+            pane: 0;
+            active: PaneData.active-pane == 0;
+        }
+        if root.split: Splitter {
+            x: root.left-w;
+            y: 0px;
+            height: root.pane-h;
+            dragged(d) => { LayoutData.split-ratio = clamp((root.left-w + d) / max(1px, root.files-w - root.gap), 0.1, 0.9); }
+            reset => { LayoutData.split-ratio = 0.5; }
+            released => { Bridge.layout-changed(); }
+        }
+        if root.split: PaneView {
+            property <float> t: Motion.on ? 0 : 1;
+            animate t { duration: Motion.slow; easing: Motion.settle; }
+            init => { self.t = 1; }
+            opacity: self.t;
+            x: root.left-w + root.gap + (1 - self.t) * 60px;
+            y: 0px;
+            width: root.files-w - root.left-w - root.gap;
+            height: root.pane-h;
+            state: PaneData.right;
+            search: PaneData.right-search;
+            storage: PaneData.right-storage;
+            dups: PaneData.right-dups;
+            pane: 1;
+            active: PaneData.active-pane == 1;
+        }
+        if root.preview: Splitter {
+            x: root.files-w;
+            y: 0px;
+            height: root.pane-h;
+            dragged(d) => {
+                LayoutData.preview-width = clamp(root.preview-w - d, root.preview-min, root.preview-most);
+                LayoutData.preview-wide = false;
+            }
+            reset => { LayoutData.preview-width = 330px; LayoutData.preview-wide = false; }
+            released => { Bridge.layout-changed(); }
+        }
+        if root.preview: PreviewPane {
+            property <float> t: Motion.on ? 0 : 1;
+            animate t { duration: Motion.slow; easing: Motion.settle; }
+            init => { self.t = 1; }
+            opacity: self.t;
+            x: root.files-w + root.gap + (1 - self.t) * 60px;
+            y: 0px;
+            width: root.preview-w;
+            height: root.pane-h;
+        }
+    }
+
+    if root.scrolls: Rectangle {
+        y: root.height - 10px;
+        height: 10px;
+        accessible-role: none;
+        property <length> thumb-w: max(40px, root.width * (root.width / root.strip-w));
+        property <length> travel: max(1px, self.width - self.thumb-w);
+        property <length> range: max(1px, root.strip-w - root.width);
+        Rectangle {
+            x: 0px;
+            y: 3px;
+            height: 4px;
+            width: parent.width;
+            border-radius: 2px;
+            background: Theme.border;
+        }
+        Rectangle {
+            x: parent.travel * (-strip.content-x / parent.range);
+            y: bar.has-hover || bar.pressed ? 1px : 2px;
+            width: parent.thumb-w;
+            height: bar.has-hover || bar.pressed ? 8px : 6px;
+            border-radius: self.height / 2;
+            background: bar.pressed ? Theme.accent : bar.has-hover ? Theme.accent.with-alpha(0.8) : Theme.text-faint;
+        }
+        bar := TouchArea {
+            property <length> from;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    let at = parent.travel * (-strip.content-x / parent.range);
+                    // A click beside the thumb jumps there.
+                    if self.mouse-x < at || self.mouse-x > at + parent.thumb-w {
+                        root.go((self.mouse-x - parent.thumb-w / 2) / parent.travel * parent.range);
+                    }
+                    self.from = -strip.content-x;
+                }
+            }
+            moved => { if self.pressed { root.go(self.from + (self.mouse-x - self.pressed-x) / parent.travel * parent.range); } }
+            scroll-event(e) => {
+                root.go(-strip.content-x - e.delta-y - e.delta-x);
+                return accept;
+            }
+        }
+    }
+}

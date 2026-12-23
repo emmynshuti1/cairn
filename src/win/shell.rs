@@ -167,6 +167,9 @@ fn known_folder_uncached(k: KnownFolder) -> Option<PathBuf> {
 }
 
 fn execute(verb: &str, file: &Path, params: Option<&str>, dir: Option<&Path>, invoke_idlist: bool) -> Result<(), String> {
+    if crate::dry::held(format!("{verb} {}", file.display())) {
+        return Ok(());
+    }
     let verb_w = wide_str(verb);
     let file_w = wide_str(&file.to_string_lossy());
     let params_w = params.map(wide_str);
@@ -208,6 +211,9 @@ pub fn run_as_admin(path: &Path) -> Result<(), String> {
 
 /// Shows the native Windows Properties dialog.
 pub fn properties(path: &Path) -> Result<(), String> {
+    if crate::dry::held(format!("properties {}", path.display())) {
+        return Ok(());
+    }
     let w = wide_str(&path.to_string_lossy());
     let ok = unsafe { SHObjectProperties(None::<HWND>, SHOP_FILEPATH, PCWSTR(w.as_ptr()), PCWSTR::null()) };
     if ok.as_bool() { Ok(()) } else { execute("properties", path, None, None, true) }
@@ -215,6 +221,9 @@ pub fn properties(path: &Path) -> Result<(), String> {
 
 /// Opens Explorer with the item selected.
 pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    if crate::dry::held(format!("reveal {}", path.display())) {
+        return Ok(());
+    }
     std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -260,6 +269,9 @@ pub fn terminal_command(kind: Terminal, dir: &Path, custom: &str) -> (String, Ve
 }
 
 pub fn open_terminal(kind: Terminal, dir: &Path, custom: &str) -> Result<(), String> {
+    if crate::dry::held(format!("terminal window {}", dir.display())) {
+        return Ok(());
+    }
     let (program, args) = terminal_command(kind, dir, custom);
     let mut cmd = std::process::Command::new(&program);
     cmd.args(&args).current_dir(dir);
@@ -308,6 +320,35 @@ pub fn system_prefers_dark() -> bool {
     let mut size = std::mem::size_of::<u32>() as u32;
     let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(value.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut data as *mut u32 as *mut _), Some(&mut size)) };
     r.is_ok() && data == 0
+}
+
+/// False when animations are switched off in Windows.
+pub fn animations_on() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut on = windows::core::BOOL(1);
+    let r = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    r.is_err() || on.as_bool()
+}
+
+/// True while a contrast theme is on in Windows.
+pub fn high_contrast() -> bool {
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let size = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+    let mut h = HIGHCONTRASTW { cbSize: size, ..Default::default() };
+    let r = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, Some(&mut h as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    r.is_ok() && h.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+/// The text size chosen in Windows: 1 is normal, up to 2.25.
+pub fn text_scale() -> f32 {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let key = wide_str(r"Software\Microsoft\Accessibility");
+    let value = wide_str("TextScaleFactor");
+    let mut data: u32 = 100;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(value.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut data as *mut u32 as *mut _), Some(&mut size)) };
+    if r.is_ok() { data.clamp(100, 225) as f32 / 100.0 } else { 1.0 }
 }
 
 /// Usable area of the monitor under the mouse pointer (without the taskbar),
@@ -380,6 +421,9 @@ mod tests {
 /// Runs `exe args` as administrator (Windows asks the user with UAC) and
 /// waits for it. Returns its exit code; Err("cancelled") when the user said No.
 pub fn run_elevated_and_wait(exe: &Path, args: &str) -> Result<u32, String> {
+    if crate::dry::held("elevated") {
+        return Err("held".into());
+    }
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     let verb = wide_str("runas");

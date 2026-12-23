@@ -51,6 +51,9 @@ fn decode(s: &str) -> PathBuf {
 }
 
 pub fn send(items: &[PathBuf]) -> Result<(), String> {
+    if crate::dry::held(format!("recycle {} items", items.len())) {
+        return Ok(());
+    }
     let (files, info) = dirs();
     for d in [&files, &info] {
         std::fs::create_dir_all(d).map_err(|e| format!("The Trash can't be used: {e}"))?;
@@ -121,6 +124,9 @@ pub fn list() -> Vec<RecycledItem> {
 }
 
 pub fn empty() -> Result<(), String> {
+    if crate::dry::held("empty the Trash") {
+        return Ok(());
+    }
     for i in list() {
         crate::fs::jobs::delete_permanently(&i.data_file).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&i.info_file);

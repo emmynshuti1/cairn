@@ -51,10 +51,36 @@ impl App {
         }
     }
 
-    /// Loads the look a folder was left with; other pages keep the tab's.
+    /// The settings key under which a page that isn't a folder keeps its view.
+    fn look_key(loc: &Location) -> Option<&'static str> {
+        match loc {
+            Location::Search(_) => Some("look.search"),
+            Location::RecycleBin => Some("look.recycle"),
+            Location::Archive(..) => Some("look.archive"),
+            _ => None,
+        }
+    }
+
+    /// Loads the look a folder was left with. The Recycle Bin, archives and
+    /// searches have one of their own, with columns until another is chosen
+    /// there: they don't take over the icons of the folder one comes from.
     pub fn load_look(&mut self, p: usize) {
         let loc = self.panes[p].tab().location().clone();
         self.panes[p].columns = self.default_columns(&loc);
+        if let Some(key) = Self::look_key(&loc) {
+            let saved = self.db.get(key).unwrap_or_default();
+            let mut parts = saved.split('|');
+            let view = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let sort = parts.next().map(ListLook::parse_sort);
+            let group = parts.next().and_then(|g| g.parse().ok()).and_then(Col::from_i32);
+            let tab = self.panes[p].tab_mut();
+            if tab.folder_look.is_none() {
+                tab.folder_look = Some(tab.look.clone());
+            }
+            tab.look = ListLook { view, sort: sort.unwrap_or_else(|| ListLook::parse_sort("")), group };
+        } else if let Some(look) = self.panes[p].tab_mut().folder_look.take() {
+            self.panes[p].tab_mut().look = look;
+        }
         if let Location::Folder(path) = &loc {
             if let Some(v) = self.db.folder_view(path) {
                 let pane = &mut self.panes[p];
@@ -118,6 +144,8 @@ impl App {
         if pane.deep.active && !cols.iter().any(|c| c.0 == Col::Folder) {
             cols.insert(1, (Col::Folder, Col::Folder.default_width()));
         }
+        let grow = self.grow();
+        columns::fill_name(&mut cols, pane.list_width / grow);
         let specs: Vec<ColumnSpec> = cols
             .iter()
             .map(|(c, w)| {
@@ -130,7 +158,7 @@ impl App {
                         c => c.title(),
                     }
                     .into(),
-                    width: *w,
+                    width: *w * grow,
                     right: c.right_aligned(),
                     sort: at.map(|i| if tab.look.sort[i].1 { 1 } else { 2 }).unwrap_or(0),
                     level: at.map(|i| if tab.look.sort.len() > 1 { i as i32 + 1 } else { 0 }).unwrap_or(0),
@@ -160,6 +188,10 @@ impl App {
             self.db.set_folder_view(folder, &v);
         } else if let Some(k) = Self::columns_key(&loc) {
             self.db.set(k, &layout);
+        }
+        if let Some(k) = Self::look_key(&loc) {
+            let look = &self.panes[p].tab().look;
+            self.db.set(k, &format!("{}|{}|{}", look.view, look.sort_text(), look.group.map(|c| c as i32).unwrap_or(-1)));
         }
     }
 
@@ -211,6 +243,9 @@ impl App {
         }
         self.panes[p].tab_mut().look.view = view;
         self.look_changed(p);
+        self.panes[p].peek_path = PathBuf::new();
+        self.load_parents(p);
+        self.load_peek(p);
     }
 
     fn set_home_view(&mut self, view: i32) {
@@ -219,13 +254,20 @@ impl App {
         self.ui().global::<HomeData>().set_view(self.settings.home_view);
     }
 
-    /// Ctrl+wheel, Ctrl+= and Ctrl+-: icon size in the grid view.
+    /// Bigger and smaller icons, like Explorer: from a list to icons and,
+    /// below the smallest icons, back to the list with its columns.
     pub fn step_icon_size(&mut self, dir: i32) {
         const SIZES: [f32; 6] = [40.0, 56.0, 72.0, 96.0, 128.0, 176.0];
         let p = self.active;
+        // Nothing to make bigger or smaller: Home, Settings, empty folders.
+        let files = matches!(self.panes[p].tab().location(), Location::Folder(_) | Location::Search(_) | Location::Archive(..) | Location::RecycleBin);
+        if !files || self.panes[p].model.visible_count() == 0 && self.panes[p].tab().look.view != 2 {
+            return;
+        }
         if self.panes[p].tab().look.view != 2 {
             if dir > 0 {
                 self.set_view(p, 2);
+                self.set_icon_size(SIZES[0]);
             }
             return;
         }
@@ -233,8 +275,10 @@ impl App {
         let l = ui.global::<LayoutData>();
         let cur = l.get_grid_icon();
         let next = if dir > 0 { SIZES.iter().copied().find(|&s| s > cur + 1.0) } else { SIZES.iter().rev().copied().find(|&s| s < cur - 1.0) };
-        if let Some(n) = next {
-            self.set_icon_size(n);
+        match next {
+            Some(n) => self.set_icon_size(n),
+            None if dir < 0 => self.set_view(p, 0),
+            None => {}
         }
     }
 
@@ -251,9 +295,21 @@ impl App {
 
     // ---- columns ------------------------------------------------------------------
 
+    /// How much wider columns and crumbs are with large text.
+    pub fn grow(&self) -> f32 {
+        (self.ui().global::<Theme>().get_font_body() / 13.0).max(1.0)
+    }
+
+    pub fn list_width(&mut self, p: usize, width: f32) {
+        if let Some(pane) = self.panes.get_mut(p).filter(|x| (x.list_width - width).abs() > 0.5) {
+            pane.list_width = width;
+            self.sync_columns(p);
+        }
+    }
+
     pub fn column_width(&mut self, p: usize, id: i32, width: f32, done: bool) {
         let Some(c) = Col::from_i32(id) else { return };
-        let width = width.clamp(50.0, 1200.0);
+        let width = (width / self.grow()).clamp(50.0, 1200.0);
         if let Some(x) = self.panes[p].columns.iter_mut().find(|x| x.0 == c) {
             x.1 = width;
         }
@@ -294,7 +350,7 @@ impl App {
         for c in ids {
             let chars = self.panes[p].model.longest(c).max(c.title().chars().count() + 3) as f32;
             let w = (chars * 7.0 * scale + if c == Col::Name { 56.0 } else { 26.0 }).clamp(60.0, 700.0);
-            self.column_width(p, c as i32, w, false);
+            self.column_width(p, c as i32, w.max(60.0), false);
         }
         self.save_folder_view(p);
     }
@@ -342,6 +398,7 @@ impl App {
         m.set_y(y);
         m.set_search(SharedString::default());
         m.set_visible(true);
+        self.window_opened();
         self.refresh_column_menu();
     }
 
@@ -544,7 +601,7 @@ impl App {
         } else if filtered {
             "No matches".into()
         } else if pane.model.total_entries() > 0 {
-            "Only hidden items — press Ctrl+H to show them".into()
+            if p > 1 { "No files of this type here".into() } else { "Only hidden items — press Ctrl+H to show them".into() }
         } else {
             pane.message.clone()
         };
@@ -614,7 +671,9 @@ impl App {
             .enumerate()
             .map(|(i, n)| TagRow { name: n.as_str().into(), index: i as i32, count: self.tags.values().filter(|m| *m >> i & 1 != 0).count() as i32 })
             .collect();
-        self.ui().global::<HomeData>().set_tags(vec_model(rows));
+        let ui = self.ui();
+        let h = ui.global::<HomeData>();
+        h.set_tags(super::renew(h.get_tags(), rows, |t| t.index));
     }
 
     /// Everything with a tag, from anywhere, as a search page.
@@ -689,8 +748,8 @@ impl App {
                 m.push(sep());
                 m.extend(dir(asc));
                 m.push(sep());
-                m.push(item("menu:then", &format!("     Then by{}…", look.sort.get(1).map(|s| format!(": {}", title(s.0))).unwrap_or_default()), ""));
-                m.push(item("menu:group", &format!("     Group by{}…", look.group.map(|g| format!(": {}", title(g))).unwrap_or_default()), ""));
+                m.push(item("menu:then", &format!("Then by{}…", look.sort.get(1).map(|s| format!(": {}", title(s.0))).unwrap_or_default()), ""));
+                m.push(item("menu:group", &format!("Group by{}…", look.group.map(|g| format!(": {}", title(g))).unwrap_or_default()), ""));
                 if !matches!(loc, Location::Search(_)) {
                     m.extend([sep(), folders]);
                 }
@@ -728,7 +787,7 @@ impl App {
                 let v = self.settings.default_look.view;
                 let mut head = item("", "New folders open as", "");
                 head.enabled = false;
-                vec![head, item("default-view:0", &checked("Details", v == 0), ""), item("default-view:1", &checked("List", v == 1), ""), item("default-view:2", &checked("Icons", v == 2), "")]
+                vec![head, item("default-view:0", &checked("Details", v == 0), ""), item("default-view:1", &checked("List", v == 1), ""), item("default-view:2", &checked("Icons", v == 2), ""), item("default-view:3", &checked("Columns", v == 3), "")]
             }
             Location::Storage(_) => {
                 let v = tab.storage.view;
@@ -748,8 +807,9 @@ impl App {
                     item("icons:40", &checked("Small icons", icons(0.0, 60.0)), ""),
                     item("view-list", &checked("List", v == 1), &sc("view-list")),
                     item("view-details", &checked("Details", v == 0), &sc("view-details")),
+                    item("view-columns", &checked("Columns", v == 3), &sc("view-columns")),
                     sep(),
-                    item("menu:columns", "     Choose columns…", ""),
+                    item("menu:columns", "Choose columns…", ""),
                 ]
             }
         };
@@ -761,6 +821,10 @@ impl App {
             sep(),
             item("toggle-preview", &checked("Preview pane", l.get_preview_visible()), &sc("toggle-preview")),
             item("toggle-sidebar", &checked("Sidebar", l.get_sidebar_visible()), &sc("toggle-sidebar")),
+            sep(),
+            item("zoom-in", "Zoom in", &sc("zoom-in")),
+            item("zoom-out", "Zoom out", &sc("zoom-out")),
+            item("zoom-reset", &checked("100 %", ui.global::<Prefs>().get_zoom() == 100), &sc("zoom-reset")),
         ]);
         m
     }
@@ -884,7 +948,7 @@ impl App {
     fn tag_menu(&self) -> Vec<MenuEntry> {
         let have = |i: usize| !self.menu.targets.is_empty() && self.menu.targets.iter().all(|t| self.tags.get(&tag_key(t)).is_some_and(|m| m >> i & 1 != 0));
         let mut m: Vec<MenuEntry> = self.tag_names.iter().enumerate().map(|(i, n)| MenuEntry { dot: i as i32 + 1, ..item(&format!("tag:{i}"), &checked(n, have(i)), "") }).collect();
-        m.extend([sep(), item("tags-clear", "     Remove all tags", ""), item("tags-rename", "     Rename tags…", "")]);
+        m.extend([sep(), item("tags-clear", "Remove all tags", ""), item("tags-rename", "Rename tags…", "")]);
         m
     }
 

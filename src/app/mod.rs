@@ -4,7 +4,9 @@
 
 pub mod commands;
 pub mod model;
+mod access;
 mod archives;
+mod columns;
 mod compare;
 mod features;
 mod lists;
@@ -21,7 +23,14 @@ mod theme;
 mod selftest;
 mod state;
 mod tools;
+#[cfg(feature = "walk")]
+mod cuts;
+#[cfg(feature = "walk")]
+mod monkey;
+#[cfg(feature = "walk")]
+pub mod walk;
 mod window;
+mod zoom;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -45,6 +54,10 @@ pub use state::{Location, Pane};
 
 thread_local! {
     static APP: RefCell<Option<Rc<RefCell<App>>>> = const { RefCell::new(None) };
+    /// The lists on screen and the sheet in the preview, for questions of the
+    /// interface that have to be answered while the app is busy.
+    static LISTS: RefCell<Vec<Rc<FileListModel>>> = const { RefCell::new(Vec::new()) };
+    static SHEET: RefCell<Option<Rc<preview::SheetModel>>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` with the app. If the app is already borrowed (re-entrant
@@ -78,6 +91,8 @@ pub enum ConfirmAction {
     RecyclePurge(Vec<cairn::fs::recycle::RecycledItem>),
     RecycleEmpty,
     CloseWithJobs,
+    /// Opens the page of Windows Security where an app can be allowed.
+    AllowInWindows,
     DeleteDupsPermanently(Vec<PathBuf>),
     InstallShell(cairn::term::profiles::Profile),
     ArchiveDelete(Vec<String>),
@@ -95,6 +110,7 @@ pub enum InputPurpose {
 
 #[derive(Clone)]
 pub enum ToastAction {
+    Command(&'static str),
     Undo(u64),
     Retry(u64),
     OpenOperations,
@@ -155,6 +171,7 @@ pub struct App {
     pub rename_inputs: Vec<cairn::fs::rename::RenameInput>,
     pub menu: menus::MenuContext,
     pub palette: Vec<menus::PaletteAction>,
+    pub palette_search: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub toast_action: Option<ToastAction>,
     pub toast_timer: slint::Timer,
     pub preview: preview::PreviewCtl,
@@ -202,6 +219,12 @@ pub struct App {
     pub side_counter: u64,
     /// Started with `--pick`: only the dialog is shown.
     pub pick_only: bool,
+    /// Taking pictures or checking itself: nothing moves.
+    pub still: bool,
+    /// Dark, high contrast, text size, animations, as the system had them.
+    pub system_look: (bool, bool, i32, bool),
+    /// What was read aloud last, and when.
+    pub spoken: Option<(String, std::time::Instant)>,
     pub new_file_dir: Option<PathBuf>,
     /// A new file whose name is to be typed as soon as it is listed.
     pub rename_when_listed: Option<PathBuf>,
@@ -236,6 +259,14 @@ impl App {
         self.toast_action = action.map(|(_, a)| a);
         let weak = self.ui.clone();
         let secs = if self.toast_action.is_some() { 7 } else { 4 };
+        let secs = match ui.global::<Prefs>().get_message_time() {
+            0 => secs,
+            1 => secs * 3,
+            _ => {
+                self.toast_timer.stop();
+                return;
+            }
+        };
         self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(secs), move || {
             if let Some(ui) = weak.upgrade() {
                 ui.global::<Dialogs>().set_toast_visible(false);
@@ -245,6 +276,29 @@ impl App {
 
     pub fn error(&mut self, text: impl Into<String>) {
         self.toast(text, 3, None);
+    }
+
+    /// An error of something that should have changed `folder`. If Windows
+    /// Security is the reason, says that and how to allow Cairn instead.
+    pub fn error_in(&mut self, folder: &std::path::Path, text: impl Into<String>) {
+        if cairn::fs::blocked::blocks(folder) {
+            self.explain_blocked(folder);
+        } else {
+            self.error(text);
+        }
+    }
+
+    pub fn explain_blocked(&mut self, folder: &std::path::Path) {
+        self.ui().global::<Dialogs>().set_toast_visible(false);
+        let name = cairn::fs::entry::display_name(folder);
+        self.ask_confirm(
+            ConfirmAction::AllowInWindows,
+            "Windows is blocking Cairn here",
+            &format!("The ransomware protection of Windows Security doesn't let Cairn change anything in \"{name}\"."),
+            "To allow Cairn, once:\n\n1.  Choose \"Open Windows Security\" below and answer Yes when Windows asks.\n2.  Choose \"Add an allowed app\", then \"Recently blocked apps\".\n3.  Press + next to cairn.exe.\n\nThen try again. Documents, Pictures, Videos and Music are protected in the same way; this allows Cairn in all of them.",
+            "Open Windows Security",
+            false,
+        );
     }
 
     /// Hides any tooltip (menus, dialogs and navigation replace what it
@@ -267,6 +321,7 @@ impl App {
         d.set_confirm_ok(ok.into());
         d.set_confirm_danger(danger);
         d.set_confirm_visible(true);
+        self.window_opened();
     }
 
     pub fn ask_input(&mut self, purpose: InputPurpose, title: &str, label: &str, value: &str, ok: &str, select_end: i32) {
@@ -280,6 +335,14 @@ impl App {
         d.set_input_error(SharedString::default());
         d.set_input_select_end(select_end);
         d.set_input_visible(true);
+        self.window_opened();
+    }
+
+    /// Said when one of Cairn's windows opens: it takes the keyboard.
+    pub fn window_opened(&self) {
+        let ui = self.ui();
+        let f = ui.global::<FocusRequest>();
+        f.set_opened(f.get_opened() + 1);
     }
 
     pub fn any_modal(&self) -> bool {
@@ -338,21 +401,23 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
                         // Never read online-only cloud files ourselves: that
                         // would download them. The provider's thumbnail is used.
                         let local = md.as_ref().is_some_and(|m| cairn::fs::entry::cloud_state(cairn::fs::entry::attributes(m)) != 1);
-                        let direct = if local && cairn::preview::decodable_image(&ext) && md.as_ref().is_some_and(|m| m.len() < 30 * 1024 * 1024) {
-                            cairn::preview::decode_image(&req.path, 160)
-                        } else if local && cairn::preview::office::supported(&req.path) {
-                            // Thumbnails saved inside Office/OpenDocument files.
-                            cairn::preview::office::embedded_thumbnail(&req.path).and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
-                                let img = img.thumbnail(160, 160).to_rgba8();
-                                cairn::preview::RgbaImage { width: img.width(), height: img.height(), pixels: img.into_raw() }
-                            })
+                        const SIZE: u32 = 224;
+                        let shell = || cairn::platform::thumbs::shell_image(&req.path, SIZE as i32, cairn::platform::thumbs::ThumbMode::ThumbnailOnly);
+                        if local && cairn::preview::decodable_image(&ext) && md.as_ref().is_some_and(|m| m.len() < 30 * 1024 * 1024) {
+                            cairn::preview::decode_image(&req.path, SIZE).or_else(shell)
+                        } else if local {
+                            // Drawn from the contents; then what is saved in
+                            // Office files; then what Windows has.
+                            cairn::preview::thumb::draw(&req.path, &ext, SIZE)
+                                .or_else(|| {
+                                    let b = cairn::preview::office::supported(&req.path).then(|| cairn::preview::office::embedded_thumbnail(&req.path)).flatten()?;
+                                    let img = image::load_from_memory(&b).ok()?.thumbnail(SIZE, SIZE).to_rgba8();
+                                    Some(cairn::preview::RgbaImage { width: img.width(), height: img.height(), pixels: img.into_raw() })
+                                })
+                                .or_else(shell)
                         } else {
-                            None
-                        };
-                        direct.or_else(|| cairn::platform::thumbs::shell_image(&req.path, 160, cairn::platform::thumbs::ThumbMode::ThumbnailOnly)).or_else(|| {
-                            // No PDF thumbnail provider installed: render page 1 ourselves.
-                            if local && ext == "pdf" { cairn::preview::pdfdoc::thumbnail(&req.path, 120) } else { None }
-                        })
+                            shell()
+                        }
                     }
                     ThumbKind::Icon => cairn::platform::thumbs::icon(&req.path, 48),
                     ThumbKind::LargeIcon => cairn::platform::thumbs::icon(&req.path, 192),
@@ -399,6 +464,11 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
     };
     let pane = || Pane::new(FileListModel::new(thumbs.clone()), Location::Home, settings.default_look.clone());
     let panes = [pane(), pane(), pane()];
+    LISTS.with(|l| *l.borrow_mut() = panes.iter().map(|p| p.model.clone()).collect());
+    let rows = ui.global::<Rows>();
+    rows.on_row_at(|p, y, row_h, head| LISTS.with(|l| l.borrow().get(p as usize).map_or(0, |m| m.row_at(y, row_h, head) as i32)));
+    rows.on_line_at(|p, y, tile_h, head| LISTS.with(|l| l.borrow().get(p as usize).map_or(0, |m| m.line_at(y, tile_h, head) as i32)));
+    rows.on_sheet_row_at(|y| SHEET.with(|s| s.borrow().as_ref().map_or(0, |m| m.row_at(y) as i32)));
     let tags = db.tags();
     let tag_names = Rc::new(features::tag_names(&db));
     let shortcuts = commands::effective(&db.shortcut_overrides());
@@ -447,6 +517,7 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
         rename_inputs: Vec::new(),
         menu: menus::MenuContext::default(),
         palette: Vec::new(),
+        palette_search: None,
         toast_action: None,
         toast_timer: slint::Timer::default(),
         preview: preview::PreviewCtl::new(),
@@ -464,6 +535,9 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
         term_size: (100, 14),
         size_cancel: None,
         size_cache: HashMap::new(),
+        still: snapshot.is_some() || (self_test && std::env::var_os("CAIRN_MOTION").is_none()),
+        spoken: None,
+        system_look: (cairn::platform::shell::system_prefers_dark(), cairn::platform::shell::high_contrast(), (cairn::platform::shell::text_scale() * 100.0) as i32, cairn::platform::shell::animations_on()),
     };
     let app = Rc::new(RefCell::new(app));
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -479,11 +553,24 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
             a.fit_for_snapshot();
         }
     }
+    let snapshot_none = snapshot.is_none();
     if let Some(screen) = snapshot {
-        tools::schedule_snapshot(&ui, screen);
+        match screen.strip_prefix("tour:") {
+            Some(list) => tools::run_tour(&ui, list),
+            None => tools::schedule_snapshot(&ui, screen),
+        }
     }
-    if self_test {
+    // The walk through all controls takes the place of the self-test's steps.
+    if self_test && !std::env::args().any(|a| a == "--walk") {
         selftest::run(&ui);
+    }
+    if snapshot_none && !self_test {
+        let how = ui.global::<Prefs>().get_opening();
+        let moving = ui.global::<Motion>().get_on();
+        ui.global::<Opening>().set_brief(how == 1);
+        // Asked for a folder by another program: straight to it.
+        let asked = std::env::args_os().skip(1).any(|a| !a.to_string_lossy().starts_with("--"));
+        ui.global::<Opening>().set_showing(how < 2 && moving && !asked);
     }
     hook_window_events(&ui);
     // Ask before closing while operations run; save the session either way.
@@ -499,6 +586,7 @@ fn hook_window_events(ui: &AppWindow) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
     let queue: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
     let pointer = std::cell::Cell::new((0.0f32, 0.0f32));
+    let held = std::cell::Cell::new((false, false)); // Ctrl, Shift
     let weak = ui.as_weak();
     ui.window().on_winit_window_event(move |w, ev| {
         match ev {
@@ -517,6 +605,38 @@ fn hook_window_events(ui: &AppWindow) {
                 }
             }
             winit::event::WindowEvent::HoveredFileCancelled => with_app(|a| a.drag_ended()),
+            winit::event::WindowEvent::ModifiersChanged(m) => held.set((m.state().control_key(), m.state().shift_key())),
+            // The system has just set its own scale, or is about to.
+            winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::RedrawRequested => zoom::keep(w),
+            winit::event::WindowEvent::MouseWheel { delta, .. } if held.get().0 => {
+                let lines = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => *y,
+                    winit::event::MouseScrollDelta::PixelDelta(d) => d.y as f32 / 60.0,
+                };
+                if held.get().1 {
+                    let turned = zoom::whole_turns(lines);
+                    if turned != 0.0 {
+                        with_app(move |a| a.step_icon_size(if turned > 0.0 { 1 } else { -1 }));
+                    }
+                    return EventResult::PreventDefault;
+                }
+                let k = w.scale_factor();
+                let (x, y) = pointer.get();
+                if weak.upgrade().is_some_and(|ui| zoom::wheel(&ui, slint::LogicalPosition::new(x / k, y / k), lines)) {
+                    return EventResult::PreventDefault;
+                }
+            }
+            winit::event::WindowEvent::MouseWheel { delta, .. } if !held.get().1 => {
+                let k = w.scale_factor();
+                let down = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => *y * 60.0,
+                    winit::event::MouseScrollDelta::PixelDelta(d) => d.y as f32 / k,
+                };
+                let (x, y) = pointer.get();
+                if weak.upgrade().is_some_and(|ui| zoom::roll_page(&ui, slint::LogicalPosition::new(x / k, y / k), down)) {
+                    return EventResult::PreventDefault;
+                }
+            }
             winit::event::WindowEvent::CursorMoved { position, .. } => pointer.set((position.x as f32, position.y as f32)),
             winit::event::WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. } => leave_field(w, pointer.get()),
             winit::event::WindowEvent::DroppedFile(p) => {
@@ -556,7 +676,7 @@ fn hook_window_events(ui: &AppWindow) {
 /// (for the self-test; normally the system says so).
 pub(crate) fn window_activated(ui: &AppWindow, active: bool) {
     ui.global::<FocusRequest>().set_window_active(active);
-    let _ = ui.window().try_dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
+    let _ = ui.window().dispatch_event_with_result(slint::platform::WindowEvent::WindowActiveChanged(active));
 }
 
 /// A click anywhere outside the address bar or filter box that is being typed
@@ -566,6 +686,8 @@ pub(crate) fn leave_field(w: &slint::Window, (x, y): (f32, f32)) {
     let (x, y) = (x / scale, y / scale);
     with_app(move |a| {
         let ui = a.ui();
+        // A click on a shortcut starts the recording again right after this.
+        a.stop_recording();
         let f = ui.global::<FocusRequest>();
         let inside = x >= f.get_field_x() && x <= f.get_field_x() + f.get_field_w() && y >= f.get_field_y() && y <= f.get_field_y() + f.get_field_h();
         if f.get_field_active() && !inside {
@@ -600,10 +722,13 @@ fn wire_callbacks(ui: &AppWindow) {
 
     b.on_row_clicked(|pane, row, ctrl, shift| with_app(move |a| a.row_clicked(pane as usize, row as usize, ctrl, shift)));
     b.on_row_activated(|pane, row| with_app(move |a| a.row_activated(pane as usize, row as usize)));
+    b.on_row_let_go(|pane, row| with_app(move |a| a.row_let_go(pane as usize, row as usize)));
     b.on_row_context(|pane, row, x, y| with_app(move |a| a.row_context(pane as usize, row as usize, x, y)));
     b.on_background_context(|pane, x, y| with_app(move |a| a.background_context(pane as usize, x, y)));
     b.on_background_clicked(|pane| with_app(move |a| a.background_clicked(pane as usize)));
     b.on_sort_by(|pane, col, add| with_app(move |a| a.sort_by(pane as usize, col, add)));
+    b.on_column_open(|pane, path, is_dir| with_app(move |a| a.column_open(pane as usize, PathBuf::from(path.as_str()), is_dir)));
+    b.on_list_width(|pane, w| post(move |a| a.list_width(pane as usize, w)));
     b.on_column_width(|pane, id, w, done| with_app(move |a| a.column_width(pane as usize, id, w, done)));
     b.on_column_moved(|pane, id, dx| with_app(move |a| a.column_move(pane as usize, id, dx)));
     b.on_column_fit(|pane, id| with_app(move |a| a.column_fit(pane as usize, id)));
@@ -702,7 +827,9 @@ fn wire_callbacks(ui: &AppWindow) {
     b.on_rename_dialog_changed(|| with_app(|a| a.rename_dialog_changed()));
     b.on_rename_dialog_result(|ok| with_app(move |a| a.rename_dialog_result(ok)));
     b.on_palette_changed(|text| with_app(move |a| a.palette_filter(&text)));
-    b.on_palette_run(|i| with_app(move |a| a.palette_run(i)));
+    b.on_palette_run(|i, show| with_app(move |a| a.palette_run(i, show)));
+    b.on_menu_step(|from, dir| with_app_ret(-1, |a| a.menu_step(from, dir)));
+    b.on_menu_letter(|from, t| with_app_ret(from, |a| a.menu_letter(from, &t)));
     b.on_palette_close(|| with_app(|a| a.palette_close()));
     b.on_menu_run(|id| with_app(move |a| a.menu_run(&id)));
     b.on_menu_closed(|| with_app(|a| a.close_menu()));
@@ -765,12 +892,19 @@ impl App {
 
         let l = ui.global::<LayoutData>();
         l.set_sidebar_width(self.db.get_f32("layout.sidebar", 232.0));
-        l.set_preview_width(self.db.get_f32("layout.preview", 330.0));
+        // Until 0.5 a button saved a width that filled most of the window.
+        let width = self.db.get_f32("layout.preview", 330.0);
+        l.set_preview_width(if width > 500.0 && self.db.get("layout.preview-wide").is_none() { 330.0 } else { width });
         l.set_grid_icon(self.db.get_f32("layout.grid-icon", 72.0));
+        l.set_column_width(self.db.get_f32("layout.column-width", 230.0));
         l.set_split_ratio(self.db.get_f32("layout.split", 0.5));
         l.set_sidebar_visible(self.db.get_bool("layout.sidebar-visible", true));
         l.set_preview_visible(self.db.get_bool("layout.preview-visible", false));
+        l.set_preview_wide(self.db.get_bool("layout.preview-wide", false));
+        l.set_sidebar_rail(self.db.get_bool("layout.sidebar-rail", false));
+        self.init_access();
         self.init_personalization();
+        self.init_zoom();
         self.refresh_shortcut_rows();
         self.refresh_index_rows();
         self.seed_quick_access();
@@ -802,7 +936,12 @@ impl App {
         let theme = slint::Timer::default();
         theme.start(slint::TimerMode::Repeated, Duration::from_secs(5), || {
             with_app(|app| {
-                if app.settings.theme == 0 {
+                // Only when the system changed: this fills lists in Settings
+                // anew, which could swallow a click there.
+                let now = (cairn::platform::shell::system_prefers_dark(), cairn::platform::shell::high_contrast(), (cairn::platform::shell::text_scale() * 100.0) as i32, cairn::platform::shell::animations_on());
+                if app.system_look != now {
+                    app.system_look = now;
+                    app.apply_motion();
                     app.apply_theme();
                 }
             })
@@ -827,6 +966,9 @@ impl App {
             } else {
                 p.model.refresh_path(&path);
             }
+        }
+        if kind == ThumbKind::Thumbnail {
+            self.continue_picture(&path);
         }
     }
 
@@ -879,6 +1021,47 @@ pub fn vec_model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
 }
 
+/// New contents for a list on screen. Rows with the same key stay the same
+/// elements, so a click that has begun and the keyboard's place in the list
+/// aren't lost when it is brought up to date, and don't go to another row.
+pub fn renew<T: Clone + PartialEq + 'static, K: PartialEq>(now: ModelRc<T>, v: Vec<T>, key: impl Fn(&T) -> K) -> ModelRc<T> {
+    let Some(m) = now.as_any().downcast_ref::<VecModel<T>>() else { return vec_model(v) };
+    let keys: Vec<K> = v.iter().map(&key).collect();
+    for (i, x) in v.into_iter().enumerate() {
+        // What isn't in the list any more goes first.
+        while m.row_data(i).is_some_and(|old| !keys.contains(&key(&old))) {
+            m.remove(i);
+        }
+        match m.row_data(i) {
+            Some(old) if key(&old) == keys[i] => {
+                if old != x {
+                    m.set_row_data(i, x);
+                }
+            }
+            _ => m.insert(i, x),
+        }
+    }
+    while m.row_count() > keys.len() {
+        m.remove(m.row_count() - 1);
+    }
+    now
+}
+
 pub fn model_vec<T: Clone + 'static>(m: &ModelRc<T>) -> Vec<T> {
     m.iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_are_renewed_in_place() {
+        let first: ModelRc<(i32, &str)> = vec_model(vec![(1, "a"), (2, "b"), (3, "c")]);
+        for want in [vec![(1, "a"), (2, "x"), (3, "c")], vec![(2, "x"), (3, "c")], vec![(9, "n"), (3, "c"), (2, "x")], vec![], vec![(5, "e"), (6, "f")]] {
+            let after = renew(first.clone(), want.clone(), |r| r.0);
+            assert!(after == first);
+            assert_eq!(model_vec(&after), want);
+        }
+    }
 }

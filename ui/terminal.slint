@@ -1,11 +1,12 @@
 // Built-in terminal panel: shells in tabs, docked under the file panes.
 
+import { Strip, Layers } from "motion.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { IconButton } from "widgets.slint";
+import { IconButton, TabStop } from "widgets.slint";
 import { TipArea } from "tooltip.slint";
-import { Prefs } from "state.slint";
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ZoomGate, Prefs, FocusRequest } from "state.slint";
+import { ListView } from "std-widgets.slint";
 
 export struct TermSpan { text: string, col: int, cells: int, fg: color, bg: color, bold: bool, underline: bool }
 export struct TermLine { spans: [TermSpan] }
@@ -74,6 +75,8 @@ component TabButton inherits Rectangle {
     accessible-role: AccessibleRole.tab;
     accessible-label: tab.title;
     accessible-item-selected: tab.active;
+    accessible-action-default => { root.chosen(); }
+    TabStop { name: root.tab.title; radius: root.border-radius; pressed => { root.chosen(); } }
     touch := TipArea {
         tip: root.tab.detail;
         mouse-cursor: pointer;
@@ -150,13 +153,13 @@ export component TerminalPanel inherits Rectangle {
     VerticalLayout {
         // Header: one tab per shell, "+" for a new one, "v" for the list.
         Rectangle {
-            height: 34px;
+            height: 34px * Theme.grow;
             background: Theme.surface-alt;
             HorizontalLayout {
                 padding-left: 6px;
                 padding-right: 6px;
                 spacing: 4px;
-                tabs-flick := Flickable {
+                tabs-flick := Strip {
                     horizontal-stretch: 1;
                     content-width: max(self.width, tab-row.preferred-width);
                     content-height: self.height;
@@ -191,6 +194,8 @@ export component TerminalPanel inherits Rectangle {
                                 background: chooser-touch.pressed ? Theme.pressed : chooser-touch.has-hover ? Theme.hover : transparent;
                                 accessible-role: button;
                                 accessible-label: "Choose a shell";
+                                accessible-action-default => { TermData.menu(chooser.absolute-position.x, chooser.absolute-position.y + chooser.height + 4px); }
+                                TabStop { name: "Choose a shell"; radius: parent.border-radius; pressed => { TermData.menu(chooser.absolute-position.x, chooser.absolute-position.y + chooser.height + 4px); } }
                                 chooser-touch := TipArea {
                                     tip: "Open PowerShell, Command Prompt, Git Bash, Ubuntu, Kali, Azure Cloud Shell…";
                                     mouse-cursor: pointer;
@@ -256,6 +261,11 @@ export component TerminalPanel inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             focus := FocusScope {
+                // The shell gets the Tab key itself, so Tab would never come
+                // out of it again: F6 or a click goes in, F6 comes out.
+                focus-on-tab-navigation: false;
+                enabled: Layers.clear;
+                focus-gained(r) => { FocusRequest.region = 1; }
                 key-pressed(e) => {
                     // Ctrl+` hides the panel; everything else goes to the shell.
                     if e.modifiers.control && e.text == "`" {
@@ -358,6 +368,7 @@ export component TerminalPanel inherits Rectangle {
                         }
                     }
                     scroll-event(e) => {
+                        if e.modifiers.control && e.delta-y == 0 { ZoomGate.taken = true; return accept; }
                         if e.modifiers.control && e.delta-y != 0 {
                             Prefs.terminal-font-size = clamp(Prefs.terminal-font-size + (e.delta-y > 0 ? 0.5 : -0.5), 8, 28);
                             Prefs.changed-setting("terminal-font-size");
@@ -376,14 +387,15 @@ export component TerminalPanel inherits Rectangle {
         }
     }
 
-    changed visible => { if self.visible { focus.focus(); } }
+    changed visible => { if self.visible && Layers.clear { focus.focus(); } }
     property <int> scroll-token: TermData.scroll-token;
     changed scroll-token => { if root.follow { list.content-y = root.bottom; } }
     property <int> jump-token: TermData.jump-token;
     changed jump-token => { root.follow = true; list.content-y = root.bottom; }
     changed bottom => { if root.follow { list.content-y = root.bottom; } }
     property <int> focus-token: TermData.focus-token;
-    changed focus-token => { focus.focus(); }
+    // Not while a window lies over it: what is typed there isn't for the shell.
+    changed focus-token => { if Layers.clear { focus.focus(); } }
 }
 
 export { VSplitter }

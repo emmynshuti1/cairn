@@ -3,12 +3,13 @@
 // reads lines lazily from disk. Everything with text can be searched, and a
 // page, line or row can be typed to go straight to it.
 
-import { ListView, ScrollView } from "std-widgets.slint";
+import { Scroller, Strip } from "motion.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { TipArea } from "tooltip.slint";
-import { Glyph, IconButton, TextButton, Spinner, SectionTitle, HLine, EmptyState, Field } from "widgets.slint";
-import { PreviewData, Bridge, LayoutData, CodeLine, PageView, SheetLine, SheetCellView } from "state.slint";
+import { Glyph, IconButton, TextButton, Spinner, SectionTitle, HLine, EmptyState, Field, TabStop } from "widgets.slint";
+import { ZoomGate, FocusRequest, PreviewData, Bridge, LayoutData, CodeLine, PageView, SheetLine, SheetCellView, Rows, Prefs } from "state.slint";
 
 // Lies over a scrolling view: Ctrl+wheel zooms, a click gives the keyboard
 // to the preview, everything else goes to the view below.
@@ -16,8 +17,8 @@ component ViewTouch inherits TouchArea {
     callback zoomed(direction: int);
     callback grabbed();
     scroll-event(e) => {
-        if e.modifiers.control && e.delta-y != 0 {
-            root.zoomed(e.delta-y > 0 ? 1 : -1);
+        if e.modifiers.control {
+            if e.delta-y == 0 { ZoomGate.taken = true; } else { root.zoomed(e.delta-y > 0 ? 1 : -1); }
             return accept;
         }
         return reject;
@@ -41,7 +42,7 @@ component PagesView inherits Rectangle {
     function report() { Bridge.pages-view(view.visible-width, view.visible-height, -view.content-y); }
     function go(y: length) { view.content-y = -clamp(y, 0px, max(0px, PreviewData.pages-height - view.visible-height)); }
 
-    view := ScrollView {
+    view := Scroller {
         content-width: max(self.visible-width, PreviewData.pages-width);
         content-height: max(self.visible-height, PreviewData.pages-height);
         changed visible-width => { root.report(); }
@@ -223,26 +224,40 @@ component SheetView inherits Rectangle {
             background: #E1E4E8;
         }
     }
-    list := ListView {
+    list := Scroller {
         y: root.head;
         height: parent.height - root.head;
         content-width: max(self.visible-width, root.gutter + PreviewData.sheet-width * 1px * root.zf + 40px);
-        for line[r] in PreviewData.sheet-lines: Rectangle {
-            height: line.height * 1px * root.zf;
-            if r == PreviewData.mark-row && PreviewData.mark-column < 0: Rectangle { background: #FF8A0030; }
-            for s in line.rules: Rectangle {
+        content-height: PreviewData.sheet-height * 1px * root.zf;
+        // Rows differ in height: which ones are in sight is looked up.
+        property <int> n: PreviewData.sheet-lines.length;
+        property <int> lead: max(0, Rows.sheet-row-at(-self.content-y / 1px / root.zf) - 3);
+        property <int> slots: max(1, Rows.sheet-row-at((self.visible-height - self.content-y) / 1px / root.zf) - self.lead + 4);
+        for k in self.slots: slot := Rectangle {
+            property <int> want: list.lead + Math.mod(Math.mod(k - list.lead, list.slots) + list.slots, list.slots);
+            property <int> r;
+            changed want => { self.r = self.want; }
+            init => { self.r = self.want; }
+            property <SheetLine> line: PreviewData.sheet-lines[self.r];
+            visible: self.r < list.n;
+            x: 0px;
+            y: self.line.top * 1px * root.zf;
+            width: list.content-width;
+            height: self.line.height * 1px * root.zf;
+            if slot.r == PreviewData.mark-row && PreviewData.mark-column < 0: Rectangle { background: #FF8A0030; }
+            for s in slot.line.rules: Rectangle {
                 x: root.gutter + s.x * 1px * root.zf;
                 y: parent.height - 1px;
                 width: s.w * 1px * root.zf;
                 height: 1px;
                 background: #E1E4E8;
             }
-            for c in line.cells: Rectangle {
+            for c in slot.line.cells: Rectangle {
                 x: root.gutter + c.x * 1px * root.zf;
                 y: 0;
                 width: c.w * 1px * root.zf;
                 height: c.h * 1px * root.zf;
-                background: r == PreviewData.mark-row && c.column == PreviewData.mark-column ? #FFD08A : c.fill;
+                background: slot.r == PreviewData.mark-row && c.column == PreviewData.mark-column ? #FFD08A : c.fill;
                 if c.text-w > c.w: Rectangle { x: 1px; width: c.text-w * 1px * root.zf - 2px; height: parent.height - 1px; background: #FFFFFF; }
                 Rectangle { y: 0; height: 1px; background: c.top; }
                 Rectangle { x: parent.width - 1px; width: 1px; background: c.right; }
@@ -268,8 +283,8 @@ component SheetView inherits Rectangle {
             Rectangle {
                 x: -list.content-x;
                 width: root.gutter - 1px;
-                background: r == PreviewData.mark-row ? #FFE3B8 : #F3F4F6;
-                Text { text: line.number; color: #5F6872; font-size: 11px; }
+                background: slot.r == PreviewData.mark-row ? #FFE3B8 : #F3F4F6;
+                Text { text: slot.line.number; color: #5F6872; font-size: 11px; }
                 Rectangle { y: parent.height - 1px; height: 1px; background: #DADDE1; }
             }
         }
@@ -313,8 +328,8 @@ component SheetView inherits Rectangle {
 }
 
 // The tabs under a workbook.
-component SheetTabs inherits Flickable {
-    height: 28px;
+component SheetTabs inherits Strip {
+    height: 28px * Theme.grow;
     content-width: max(self.width, tabs.preferred-width);
     content-height: self.height;
     tabs := HorizontalLayout {
@@ -359,7 +374,7 @@ component PictureView inherits Rectangle {
         height: parent.height - 12px;
         image-fit: contain;
     }
-    if !root.fit: ScrollView {
+    if !root.fit: Scroller {
         content-width: max(self.visible-width, root.natural-w * PreviewData.zoom);
         content-height: max(self.visible-height, root.natural-h * PreviewData.zoom);
         Image {
@@ -374,6 +389,7 @@ component PictureView inherits Rectangle {
     TouchArea {
         scroll-event(e) => {
             if e.modifiers.control {
+                if e.delta-y == 0 { ZoomGate.taken = true; return accept; }
                 let base = root.fit ? min((root.width - 12px) / max(1px, root.natural-w), (root.height - 12px) / max(1px, root.natural-h)) : PreviewData.zoom;
                 PreviewData.zoom = clamp(base * (e.delta-y > 0 ? 1.2 : 1 / 1.2), 0.05, 16);
                 return accept;
@@ -387,10 +403,12 @@ component PictureView inherits Rectangle {
 }
 
 component ZoomBar inherits HorizontalLayout {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
     in property <bool> scaled;     // pictures and pages, not text
     alignment: center;
     spacing: 2px;
-    height: 30px;
+    height: 30px * Theme.grow;
     function step(d: int) {
         if PreviewData.kind == 10 {
             Bridge.preview-zoom-step(d);
@@ -402,7 +420,7 @@ component ZoomBar inherits HorizontalLayout {
             Zoom.text(d);
         }
     }
-    IconButton {
+    IconButton { over: root.over;
         icon: Icons.minus;
         size: 28px;
         glyph-size: 14px;
@@ -431,7 +449,7 @@ component ZoomBar inherits HorizontalLayout {
             }
         }
     }
-    IconButton {
+    IconButton { over: root.over;
         icon: Icons.plus;
         size: 28px;
         glyph-size: 14px;
@@ -443,7 +461,7 @@ component ZoomBar inherits HorizontalLayout {
 // "Page [ 3 ] of 12": type a number and press Enter.
 component GoTo inherits HorizontalLayout {
     spacing: 5px;
-    height: 30px;
+    height: 30px * Theme.grow;
     Text {
         text: PreviewData.unit;
         color: Theme.text-muted;
@@ -479,7 +497,7 @@ component GoTo inherits HorizontalLayout {
                 }
                 return reject;
             }
-            changed has-focus => { if self.has-focus { self.select-all(); } }
+            changed has-focus => { if self.has-focus { self.select-all(); let was-y = self.absolute-position.y; FocusRequest.nudge = 1px; FocusRequest.at(self.absolute-position.x, was-y, self.height, self.absolute-position.y != was-y); FocusRequest.nudge = 0px; FocusRequest.reached("Go to " + PreviewData.unit); } }
         }
         TipArea {
             enabled: !input.has-focus;
@@ -502,7 +520,10 @@ component GoTo inherits HorizontalLayout {
 }
 
 component FindBar inherits Rectangle {
-    height: 36px;
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
+    property <bool> hits: PreviewData.find-status != "" && PreviewData.find-status != "No matches" && PreviewData.find-status != "Searching…";
+    height: 36px * Theme.grow;
     border-radius: 6px * Theme.corner-scale;
     background: Theme.surface-alt;
     border-width: 1px;
@@ -510,9 +531,9 @@ component FindBar inherits Rectangle {
     HorizontalLayout {
         padding: 3px;
         spacing: 3px;
-        field := Field {
+        field := Field { over: root.over;
             horizontal-stretch: 1;
-            height: 28px;
+            height: 28px * Theme.grow;
             has-icon: true;
             icon: Icons.search;
             placeholder: "Find in this file";
@@ -526,9 +547,9 @@ component FindBar inherits Rectangle {
             font-size: Theme.font-small;
             vertical-alignment: center;
         }
-        IconButton { icon: Icons.up; size: 28px; glyph-size: 13px; tooltip: "Previous match"; clicked => { Bridge.preview-find-step(-1); } }
-        IconButton { icon: Icons.down; size: 28px; glyph-size: 13px; tooltip: "Next match (Enter)"; clicked => { Bridge.preview-find-step(1); } }
-        IconButton { icon: Icons.close; size: 28px; glyph-size: 11px; tooltip: "Close find (Esc)"; clicked => { Bridge.preview-find-close(); } }
+        IconButton { over: root.over; icon: Icons.up; size: 28px; glyph-size: 13px; tooltip: "Previous match"; enabled: root.hits; clicked => { Bridge.preview-find-step(-1); } }
+        IconButton { over: root.over; icon: Icons.down; size: 28px; glyph-size: 13px; tooltip: "Next match (Enter)"; enabled: root.hits; clicked => { Bridge.preview-find-step(1); } }
+        IconButton { over: root.over; icon: Icons.close; size: 28px; glyph-size: 11px; tooltip: "Close find (Esc)"; clicked => { Bridge.preview-find-close(); } }
     }
     init => { field.focus-input(); }
     property <int> token: PreviewData.find-token;
@@ -536,6 +557,7 @@ component FindBar inherits Rectangle {
 }
 
 export component PreviewPane inherits Rectangle {
+    in property <bool> large;     // in the Quick Look window
     background: Theme.surface;
     border-radius: Theme.radius-large;
     border-width: 1px;
@@ -544,13 +566,18 @@ export component PreviewPane inherits Rectangle {
     property <bool> show-all-meta: false;
     property <bool> is-picture: (PreviewData.kind == 1 || PreviewData.kind == 4) && PreviewData.picture.width > 0;
     // Documents get the room; their details are one click away.
-    property <int> short-meta: root.scrolls ? 2 : 6;
+    property <int> short-meta: root.height < 380px || root.large ? 1 : root.scrolls ? 2 : 6;
+    // The details never take more than this; the rest of them scrolls.
+    property <length> meta-room: max(44px, root.height * (root.show-all-meta ? 0.5 : 0.36));
+    property <bool> facts;
+    property <bool> facts-shown: root.facts && root.low;
+    property <bool> low: root.height < 300px;
     property <bool> scrolls: PreviewData.kind == 2 || PreviewData.kind == 8 || PreviewData.kind == 10;
 
     VerticalLayout {
         // Header
         Rectangle {
-            height: 44px;
+            height: 44px * Theme.grow;
             background: Theme.surface-alt;
             HorizontalLayout {
                 padding-left: 14px;
@@ -562,22 +589,30 @@ export component PreviewPane inherits Rectangle {
                     tint: Theme.accent;
                 }
                 Text {
-                    text: "Preview";
+                    text: (root.large || root.low) && PreviewData.title != "" ? PreviewData.title : "Preview";
+                    overflow: elide;
                     color: Theme.text;
                     font-weight: 600;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                IconButton {
-                    icon: LayoutData.preview-width >= 600px ? Icons.forward : Icons.back;
-                    tooltip: LayoutData.preview-width >= 600px ? "Make the preview narrower" : "Make the preview wider";
+                if !root.large: IconButton { over: root.large;
+                    icon: LayoutData.preview-wide ? Icons.forward : Icons.back;
+                    tooltip: LayoutData.preview-wide ? "Back to the normal width" : "Large preview";
                     y: (parent.height - self.height) / 2;
                     clicked => {
-                        LayoutData.preview-width = LayoutData.preview-width >= 600px ? 330px : 760px;
+                        LayoutData.preview-wide = !LayoutData.preview-wide;
                         Bridge.layout-changed();
                     }
                 }
-                if PreviewData.searchable: IconButton {
+                if root.low && PreviewData.kind != 0: IconButton { over: root.large;
+                    icon: Icons.info;
+                    checked: root.facts;
+                    tooltip: root.facts ? "Back to the file" : "Details of the file";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.facts = !root.facts; }
+                }
+                if PreviewData.searchable: IconButton { over: root.large;
                     icon: Icons.search;
                     checked: PreviewData.find-open;
                     tooltip: "Find in this file (Ctrl+Alt+F)";
@@ -586,17 +621,17 @@ export component PreviewPane inherits Rectangle {
                         if PreviewData.find-open { Bridge.preview-find-close(); } else { PreviewData.find-open = true; }
                     }
                 }
-                if PreviewData.kind != 0 && PreviewData.kind != 6: IconButton {
+                if PreviewData.kind != 0 && PreviewData.kind != 6 && Prefs.previews-enabled: IconButton { over: root.large;
                     icon: Icons.external;
                     tooltip: "Open with the default app";
                     y: (parent.height - self.height) / 2;
                     clicked => { Bridge.preview-open(); }
                 }
-                IconButton {
+                IconButton { over: root.large;
                     icon: Icons.close;
-                    tooltip: "Close preview (Alt+P)";
+                    tooltip: root.large ? "Close (Space)" : "Close preview (Alt+P)";
                     y: (parent.height - self.height) / 2;
-                    clicked => { LayoutData.preview-visible = false; Bridge.layout-changed(); }
+                    clicked => { if root.large { Bridge.command("quick-look"); } else { LayoutData.preview-visible = false; Bridge.layout-changed(); } }
                 }
             }
         }
@@ -607,12 +642,38 @@ export component PreviewPane inherits Rectangle {
             title: "Nothing selected";
             message: "Select a file to preview it here.";
         }
-        if PreviewData.kind != 0: VerticalLayout {
-            vertical-stretch: 1;
+        // In a low window the details take the place of the document while the
+        // button in the bar above is on.
+        if PreviewData.kind != 0: Rectangle {
+        vertical-stretch: 1;
+        clip: true;
+        if root.facts-shown: facts-view := Scroller {
+            content-width: self.visible-width;
+            content-height: facts-list.preferred-height;
+            facts-list := VerticalLayout {
+                width: facts-view.visible-width;
+                padding: 12px;
+                spacing: 5px;
+                alignment: start;
+                Text { text: PreviewData.title; color: Theme.text; font-weight: 600; wrap: word-wrap; }
+                Text { text: PreviewData.subtitle; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
+                if !PreviewData.loading && PreviewData.kind != 7 && PreviewData.exact-state > 0 && PreviewData.exact-state != 2: HorizontalLayout {
+                    alignment: start;
+                    TextButton { over: root.large; text: PreviewData.exact-state == 1 ? "Show exact layout" : "Back to quick view"; clicked => { root.facts = false; Bridge.preview-exact(); } }
+                }
+                for m in PreviewData.meta: HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: m.key; color: Theme.text-faint; font-size: Theme.font-small; width: 92px; overflow: elide; vertical-alignment: top; }
+                    Text { text: m.value; color: Theme.text; font-size: Theme.font-small; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+            }
+        }
+        VerticalLayout {
+            visible: !root.facts-shown;
             padding: 12px;
             spacing: 8px;
             // Title block
-            HorizontalLayout {
+            if !root.large && !root.low: HorizontalLayout {
                 vertical-stretch: 0;
                 spacing: 10px;
                 Glyph {
@@ -627,11 +688,19 @@ export component PreviewPane inherits Rectangle {
                     Text { text: PreviewData.subtitle; color: Theme.text-muted; font-size: Theme.font-small; overflow: elide; }
                 }
             }
-            if PreviewData.find-open: FindBar { }
+            if PreviewData.find-open: FindBar { over: root.large; }
             // Body
             keys := FocusScope {
+                // A stop only where the arrow keys do something here.
+                focus-on-tab-navigation: root.scrolls && !PreviewData.loading;
+                property <bool> ring;
+                focus-gained(why) => {
+                    self.ring = why == FocusReason.tab-navigation;
+                    if self.ring { FocusRequest.reached("Preview of " + PreviewData.title); }
+                }
+                focus-lost(why) => { self.ring = false; }
                 vertical-stretch: 1;
-                min-height: 120px;
+                min-height: 40px;
                 key-pressed(e) => {
                     if e.modifiers.control && e.text == "f" { PreviewData.find-open = true; return accept; }
                     if e.modifiers.control && e.text == "g" { Bridge.command("preview-goto"); return accept; }
@@ -648,6 +717,7 @@ export component PreviewPane inherits Rectangle {
                     return reject;
                 }
                 if PreviewData.loading: Spinner { size: 22px; }
+                if keys.ring: Rectangle { z: 5; border-width: 2px; border-color: Theme.focus-ring; border-radius: 4px * Theme.corner-scale; }
                 if !PreviewData.loading && root.is-picture: PictureView { }
                 if !PreviewData.loading && PreviewData.kind == 4 && PreviewData.picture.width == 0: Glyph {
                     source: Icons.for-category(PreviewData.category);
@@ -663,7 +733,7 @@ export component PreviewPane inherits Rectangle {
                     spacing: 10px;
                     HorizontalLayout {
                         alignment: center;
-                        Glyph {
+                        if !root.low: Glyph {
                             source: PreviewData.kind == 5 ? Icons.folder-fill : PreviewData.kind == 6 ? Icons.select-all : Icons.info;
                             width: 56px;
                             height: 56px;
@@ -678,7 +748,7 @@ export component PreviewPane inherits Rectangle {
                     }
                     if PreviewData.kind == 7 && PreviewData.exact-state > 0: HorizontalLayout {
                         alignment: center;
-                        TextButton {
+                        TextButton { over: root.large;
                             text: PreviewData.exact-state == 2 ? "Opening…" : "Show it exactly";
                             primary: true;
                             enabled: PreviewData.exact-state == 1;
@@ -687,7 +757,7 @@ export component PreviewPane inherits Rectangle {
                     }
                     if PreviewData.can-calc-size: HorizontalLayout {
                         alignment: center;
-                        TextButton {
+                        TextButton { over: root.large;
                             text: "Calculate size";
                             has-icon: true;
                             icon: Icons.calculator;
@@ -702,7 +772,7 @@ export component PreviewPane inherits Rectangle {
                 vertical-stretch: 0;
                 alignment: center;
                 spacing: 4px;
-                if PreviewData.kind == 10 && PreviewData.page-count > 1: IconButton {
+                if PreviewData.kind == 10 && PreviewData.page-count > 1 && root.width >= 320px * Theme.grow: IconButton { over: root.large;
                     icon: Icons.up;
                     size: 28px;
                     glyph-size: 13px;
@@ -710,7 +780,7 @@ export component PreviewPane inherits Rectangle {
                     tooltip: "Previous page";
                     clicked => { Bridge.preview-page(-1); }
                 }
-                if PreviewData.kind == 10 && PreviewData.page-count > 1: IconButton {
+                if PreviewData.kind == 10 && PreviewData.page-count > 1 && root.width >= 320px * Theme.grow: IconButton { over: root.large;
                     icon: Icons.down;
                     size: 28px;
                     glyph-size: 13px;
@@ -719,8 +789,8 @@ export component PreviewPane inherits Rectangle {
                     clicked => { Bridge.preview-page(1); }
                 }
                 if PreviewData.searchable && PreviewData.page-count > 1: GoTo { }
-                ZoomBar { scaled: root.is-picture || PreviewData.kind == 10; }
-                if PreviewData.has-source && root.width >= 300px: IconButton {
+                ZoomBar { over: root.large; scaled: root.is-picture || PreviewData.kind == 10; }
+                if PreviewData.has-source && root.width >= 300px * Theme.grow: IconButton { over: root.large;
                     icon: Icons.code;
                     size: 28px;
                     glyph-size: 14px;
@@ -729,7 +799,7 @@ export component PreviewPane inherits Rectangle {
                     clicked => { Bridge.preview-toggle-source(); }
                 }
             }
-            if !PreviewData.loading && PreviewData.kind != 7 && PreviewData.exact-state > 0: HorizontalLayout {
+            if !root.low && !PreviewData.loading && PreviewData.kind != 7 && PreviewData.exact-state > 0: HorizontalLayout {
                 vertical-stretch: 0;
                 alignment: center;
                 spacing: 8px;
@@ -755,14 +825,21 @@ export component PreviewPane inherits Rectangle {
                 wrap: word-wrap;
             }
             // Metadata (first rows; the rest on request)
-            if PreviewData.meta.length > 0: VerticalLayout {
-                vertical-stretch: 0;
+            if PreviewData.meta.length > 0 && !root.low: HLine { }
+            if PreviewData.meta.length > 0 && !root.low: Rectangle {
+              vertical-stretch: 0;
+              height: min(details.preferred-height, root.meta-room);
+              clip: true;
+              Scroller {
+                content-width: self.visible-width;
+                content-height: details.preferred-height;
+                details := VerticalLayout {
+                width: parent.visible-width;
                 spacing: 3px;
-                HLine { }
-                Rectangle { height: 3px; }
+                alignment: start;
                 for m[i] in PreviewData.meta: HorizontalLayout {
                     visible: root.show-all-meta || i < root.short-meta;
-                    height: self.visible ? 19px : 0px;
+                    height: self.visible ? 19px * Theme.grow : 0px;
                     spacing: 10px;
                     Text { text: m.key; color: Theme.text-faint; font-size: Theme.font-small; width: 92px; overflow: elide; }
                     Text { text: m.value; color: Theme.text; font-size: Theme.font-small; overflow: elide; horizontal-stretch: 1; }
@@ -771,12 +848,19 @@ export component PreviewPane inherits Rectangle {
                     text: root.show-all-meta ? "Show less" : "Show all " + PreviewData.meta.length + " details";
                     color: more.has-hover ? Theme.accent : Theme.text-muted;
                     font-size: Theme.font-small;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => { root.show-all-meta = !root.show-all-meta; }
+                    TabStop { over: root.large; name: parent.text; radius: 4px * Theme.corner-scale; pressed => { root.show-all-meta = !root.show-all-meta; } }
                     more := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.show-all-meta = !root.show-all-meta; }
                     }
                 }
+                }
+              }
             }
+        }
         }
     }
 }

@@ -1,0 +1,235 @@
+// How things move, and how the keyboard reaches them.
+//
+// Every movement takes its time from Motion, so that one switch (Settings →
+// Accessibility, or the system's own setting) turns all of it off.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Tip } from "tooltip.slint";
+import { FocusRequest, Dialogs, Overlays, ColumnMenu, Bridge } from "state.slint";
+
+export global Motion {
+    in property <bool> on: true;
+    in property <float> pace: 1;            // 1 normal, 1.6 calm
+    // A button under a finger, a hover.
+    out property <duration> quick: on ? 110ms * pace : 0ms;
+    // Something opens, moves or changes place.
+    out property <duration> normal: on ? 210ms * pace : 0ms;
+    // A whole page.
+    out property <duration> slow: on ? 340ms * pace : 0ms;
+    // Starts fast and settles.
+    out property <easing> settle: cubic-bezier(0.16, 1, 0.3, 1);
+    // The same, going a little too far first.
+    out property <easing> spring: cubic-bezier(0.34, 1.45, 0.5, 1);
+}
+
+// How many windows lie over the main one: Tab stays in the top one.
+export global Layers {
+    out property <int> top: (Overlays.any ? 1 : 0) + (ColumnMenu.visible ? 1 : 0) + (Dialogs.rename-visible || Dialogs.runner-visible || Dialogs.palette-visible ? 1 : 0)
+        + (Dialogs.input-visible ? 1 : 0) + (Dialogs.confirm-visible || Dialogs.conflict-visible ? 1 : 0);
+    // Whether a window of each layer is the one in front: when what lay over
+    // it goes away, it takes the keyboard again.
+    out property <bool> conflict-front: Dialogs.conflict-visible;
+    out property <bool> confirm-front: Dialogs.confirm-visible && !Dialogs.conflict-visible;
+    property <bool> asked: Dialogs.confirm-visible || Dialogs.conflict-visible;
+    out property <bool> input-front: Dialogs.input-visible && !asked;
+    out property <bool> palette-front: Dialogs.palette-visible && !asked && !Dialogs.input-visible;
+    out property <bool> runner-front: Dialogs.runner-visible && !asked && !Dialogs.input-visible && !Dialogs.palette-visible;
+    out property <bool> rename-front: Dialogs.rename-visible && !asked && !Dialogs.input-visible && !Dialogs.palette-visible && !Dialogs.runner-visible;
+    property <bool> dialog: asked || Dialogs.input-visible || Dialogs.palette-visible || Dialogs.runner-visible || Dialogs.rename-visible;
+    out property <bool> menu-front: Dialogs.menu-visible && !dialog;
+    out property <bool> columns-front: ColumnMenu.visible && !dialog && !Dialogs.menu-visible;
+    out property <bool> overlay-front: Overlays.any && !dialog && !Dialogs.menu-visible && !ColumnMenu.visible;
+    // Neither a window nor a menu lies over the main window.
+    out property <bool> clear: top == 0 && !Dialogs.menu-visible;
+    // Whether the files may have the keyboard: nothing lies above them, or
+    // only a window with a list of its own.
+    out property <bool> files-front: clear || (overlay-front && (Overlays.picker-visible || Overlays.quick-visible));
+    // Escape on a control: in a window of Cairn's own it closes that;
+    // elsewhere it gives the keyboard back to the files.
+    public function leave(over: bool) {
+        if over { Bridge.command("escape-top"); } else { FocusRequest.region = 0; FocusRequest.list-token += 1; }
+    }
+}
+
+// What scrolls. When there is more room than before (a larger window, a
+// smaller zoom, fewer things) nothing may stay out of sight above or on the
+// left: there would be no way to get it back.
+export component Scroller inherits ScrollView {
+    property <length> least-y: min(0px, self.visible-height - self.content-height);
+    property <length> least-x: min(0px, self.visible-width - self.content-width);
+    changed least-y => { if self.content-y < self.least-y { self.content-y = self.least-y; } }
+    changed least-x => { if self.content-x < self.least-x { self.content-x = self.least-x; } }
+}
+
+// The same without bars.
+export component Strip inherits Flickable {
+    property <length> least-y: min(0px, self.height - self.content-height);
+    property <length> least-x: min(0px, self.width - self.content-width);
+    changed least-y => { if self.content-y < self.least-y { self.content-y = self.least-y; } }
+    changed least-x => { if self.content-x < self.least-x { self.content-x = self.least-x; } }
+}
+
+// A page scrolls along when Tab reaches a control beyond its edge. Goes into
+// the ScrollView; what the page shows starts at `FocusRequest.nudge`.
+export component Follow inherits Rectangle {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
+    in-out property <length> offset;     // the page's content-y
+    in property <length> left;
+    in property <length> top;            // where the visible part is in the window
+    in property <length> wide;
+    in property <length> tall;
+    in property <length> all;            // height of everything on the page
+    property <int> born: root.over ? 1000 : 0;
+    init => { if self.over { self.born = Layers.top; } }
+    x: 0px;
+    y: 0px;
+    width: 0px;
+    height: 0px;
+    // The page around another one that scrolls: comes after that.
+    in property <bool> outer;
+    property <int> rounds: FocusRequest.focus-rounds;
+    property <int> later;
+    changed rounds => { if root.outer { root.later += 1; } else { root.follow(); } }
+    changed later => { root.follow(); }
+    function follow() {
+        let was = root.offset;
+        if FocusRequest.on-page && root.born >= Layers.top && FocusRequest.at-x >= root.left && FocusRequest.at-x < root.left + root.wide {
+            if FocusRequest.at-y < root.top + 14px {
+                root.offset = min(0px, root.offset + root.top + 14px - FocusRequest.at-y);
+            } else if FocusRequest.at-y + FocusRequest.at-h > root.top + root.tall - 14px {
+                root.offset = max(min(0px, root.tall - root.all), root.offset - (FocusRequest.at-y + FocusRequest.at-h - (root.top + root.tall - 14px)));
+            }
+            FocusRequest.shifted(root.offset - was);
+        }
+    }
+}
+
+// Makes a control reachable with Tab and usable with Space and Enter, with a
+// ring around it while it has the keyboard. The mouse doesn't move the
+// keyboard here, so that the arrow keys stay with the files.
+export component TabStop inherits FocusScope {
+    // In one of Cairn's own windows, not in the main one.
+    in property <bool> over;
+    in property <string> name;
+    in property <bool> active: true;
+    in property <length> radius: Theme.radius;
+    // Shows the name in a tip while the keyboard is here: for signs without words.
+    in property <bool> tip;
+    property <int> tip-id;
+    in property <int> region;            // F6 brings the keyboard here
+    property <int> called: FocusRequest.region-token;
+    changed called => { if root.region > 0 && FocusRequest.region == root.region { self.focus(); } }
+    callback pressed();
+    // More keys, for controls that have some of their own.
+    callback more(event: KeyEvent) -> EventResult;
+    more(e) => { return reject; }
+    // Which layer it was made in.
+    // Counts as in front until it knows better: a field may be given the
+    // keyboard before its own `init` has run.
+    property <int> born: root.over ? 1000 : 0;
+    init => { if self.over { self.born = Layers.top; } }
+    enabled: root.active && root.born >= Layers.top;
+    focus-on-click: false;
+    // Says where the keyboard is, so that the page can come along.
+    public function tell() {
+        let was-y = self.absolute-position.y; FocusRequest.nudge = 1px; FocusRequest.at(self.absolute-position.x, was-y, self.height, self.absolute-position.y != was-y); FocusRequest.nudge = 0px; FocusRequest.reached(root.name);
+    }
+    changed has-focus => {
+        if self.has-focus {
+            root.tell();
+            if root.tip && root.name != "" {
+                Tip.next-id += 1;
+                root.tip-id = Tip.next-id;
+                Tip.owner = root.tip-id;
+                Tip.text = root.name;
+                Tip.shown = false;
+                Tip.above = false;
+                Tip.ax = self.absolute-position.x + self.width / 2;
+                Tip.ay = self.absolute-position.y;
+                Tip.ah = self.height;
+            }
+        } else if root.tip-id != 0 && Tip.owner == root.tip-id {
+            Tip.hide();
+        }
+    }
+    key-pressed(e) => {
+        if (e.text == " " || e.text == Key.Return) && !e.modifiers.control && !e.modifiers.alt {
+            root.pressed();
+            return accept;
+        }
+        if e.text == Key.Escape {
+            Layers.leave(root.born > 0);
+            return accept;
+        }
+        return root.more(e);
+    }
+    if root.has-focus: Rectangle {
+        border-radius: root.radius;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+}
+
+// Rises into place and fades in when it is made.
+export component Appear inherits Rectangle {
+    in property <duration> after: 0ms;
+    in property <length> from-y: 14px;
+    in property <length> from-x: 0px;
+    in property <duration> time: Motion.slow;
+    property <float> t: Motion.on ? 0 : 1;
+    animate t { duration: root.time; delay: Motion.on ? root.after : 0ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    init => { self.t = 1; }
+    Rectangle {
+        x: (1 - root.t) * root.from-x;
+        y: (1 - root.t) * root.from-y;
+        width: root.width;
+        height: root.height;
+        opacity: root.t;
+        @children
+    }
+}
+
+// Eight dots that take turns. (The renderer can't turn shapes.)
+export component Dots inherits Rectangle {
+    in property <length> size: 16px;
+    in property <color> tint: Theme.accent;
+    width: size;
+    height: size;
+    accessible-role: progress-indicator;
+    accessible-label: "Working";
+    property <float> now: Motion.on ? Math.mod(animation-tick() / 1ms, 900) / 900 * 8 : 0;
+    for i in 8: Rectangle {
+        property <length> d: root.size * 0.19;
+        x: root.size / 2 + (root.size / 2 - d) * Math.cos(i * 45deg - 90deg) - d / 2;
+        y: root.size / 2 + (root.size / 2 - d) * Math.sin(i * 45deg - 90deg) - d / 2;
+        width: d;
+        height: d;
+        border-radius: d / 2;
+        background: root.tint;
+        opacity: 1 - Math.mod(root.now - i + 8, 8) / 8 * 0.85;
+    }
+}
+
+// Plays from 0 to 1 whenever it is asked to. Draws nothing and costs nothing
+// in between.
+export component Replay inherits Rectangle {
+    in property <duration> time: Motion.normal;
+    out property <bool> moving;
+    property <duration> began;
+    // Time since the start; very late once it is over.
+    out property <duration> now: moving ? animation-tick() - began : 3600s;
+    property <float> raw: moving ? clamp(now / max(1ms, time), 0, 1) : 1;
+    out property <float> t: 1 - (1 - raw) * (1 - raw) * (1 - raw);
+    width: 0px;
+    height: 0px;
+    accessible-role: none;
+    public function go() {
+        if Motion.on {
+            root.began = animation-tick();
+            root.moving = true;
+        }
+    }
+    Timer { interval: root.time + 30ms; running: root.moving; triggered => { root.moving = false; } }
+}

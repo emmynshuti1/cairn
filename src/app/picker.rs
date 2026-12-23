@@ -95,6 +95,7 @@ impl App {
         self.picker_type_changed();
         self.load_location(2);
         ui.global::<Overlays>().set_picker_visible(true);
+        self.window_opened();
     }
 
     /// Only files of the chosen type are listed.
@@ -223,7 +224,9 @@ impl App {
             };
             if path.is_dir() {
                 d.set_name("".into());
-                return self.navigate_to(2, Location::Folder(path));
+                self.navigate_to(2, Location::Folder(path));
+                // The name of a file in there comes next.
+                return self.window_opened();
             }
             found.push(path);
         }
@@ -288,7 +291,8 @@ impl App {
                         self.panes[2].renaming = Some(new);
                         self.list_current(2, true);
                     }
-                    Err(e) => self.picker_error(cairn::fs::listing::describe_io_error(&e, &new)),
+                    Err(_) if cairn::fs::blocked::blocks(&dir) => self.picker_error(format!("{}.", cairn::fs::jobs::BLOCKED)),
+                    Err(e) => self.picker_error(cairn::fs::listing::describe_create_error(&e, &new)),
                 }
             }
             "view" => {

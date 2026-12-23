@@ -18,7 +18,7 @@ use cairn::search::{content::ContentMatcher, index, query, walker};
 use cairn::util::{format_count, format_datetime, format_duration, format_size};
 
 use super::state::Location;
-use super::{post, vec_model, App, ConfirmAction};
+use super::{model_vec, post, renew, vec_model, App, ConfirmAction};
 use crate::*;
 
 impl App {
@@ -424,11 +424,26 @@ impl App {
                 if p == 0 { pd.set_left_search(s) } else { pd.set_right_search(s) }
             }
             Location::Storage(_) => {
-                let st = build_storage_state(&tab.storage, &tab.filter);
+                let mut st = build_storage_state(&tab.storage, &tab.filter);
+                let shown = if p == 0 { pd.get_left_storage() } else { pd.get_right_storage() };
+                st.crumbs = renew(shown.crumbs, model_vec(&st.crumbs), |c| c.path.clone());
+                st.tiles = renew(shown.tiles, model_vec(&st.tiles), |t| (t.index, t.label.clone()));
+                st.folders = renew(shown.folders, model_vec(&st.folders), |r| r.path.clone());
+                st.files = renew(shown.files, model_vec(&st.files), |r| r.path.clone());
+                st.types = renew(shown.types, model_vec(&st.types), |r| r.name.clone());
                 if p == 0 { pd.set_left_storage(st) } else { pd.set_right_storage(st) }
             }
             Location::Duplicates(_) => {
-                let d = build_dup_state(&tab.dups, &tab.filter);
+                let mut d = build_dup_state(&tab.dups, &tab.filter);
+                let shown = if p == 0 { pd.get_left_dups() } else { pd.get_right_dups() };
+                let old = model_vec(&shown.groups);
+                let mut groups = model_vec(&d.groups);
+                for g in groups.iter_mut() {
+                    if let Some(o) = old.iter().find(|o| o.index == g.index) {
+                        g.files = renew(o.files.clone(), model_vec(&g.files), |f| f.path.clone());
+                    }
+                }
+                d.groups = renew(shown.groups, groups, |g| g.index);
                 if p == 0 { pd.set_left_dups(d) } else { pd.set_right_dups(d) }
             }
             _ => {}
@@ -446,6 +461,7 @@ impl App {
         let d = ui.global::<Dialogs>();
         d.set_runner_cwd(dir.to_string_lossy().to_string().into());
         d.set_runner_visible(true);
+        self.window_opened();
     }
 
     pub fn runner_run(&mut self, cmd: &str) {
@@ -462,6 +478,9 @@ impl App {
         let (shell_exe, shell_args) = ("cmd.exe", vec!["/D", "/C", cmd]);
         #[cfg(not(windows))]
         let (shell_exe, shell_args) = ("/bin/sh", vec!["-c", cmd]);
+        if cairn::dry::held(format!("command {cmd}")) {
+            return;
+        }
         let mut command = std::process::Command::new(shell_exe);
         command.args(shell_args).current_dir(&cwd).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdin(std::process::Stdio::null());
         #[cfg(windows)]
@@ -664,7 +683,7 @@ impl App {
             .map(|c| {
                 let chord = self.shortcuts.get(c.id).cloned().unwrap_or_default();
                 let conflict = counts.get(&chord).map(|v| v.iter().filter(|t| **t != c.title).copied().collect::<Vec<_>>().join(", ")).unwrap_or_default();
-                ShortcutRow { id: c.id.into(), title: c.title.into(), is_default: chord == c.chord, chord: chord.into(), conflict: conflict.into() }
+                ShortcutRow { id: c.id.into(), title: c.title.into(), is_default: chord == c.chord, chord: super::commands::shown(&chord).into(), conflict: conflict.into() }
             })
             .collect();
         self.ui().global::<Prefs>().set_shortcuts(vec_model(rows));
@@ -982,12 +1001,15 @@ fn build_storage_state(s: &super::state::StorageData, filter: &str) -> StorageSt
 fn build_dup_state(d: &super::state::DupsData, filter: &str) -> DupState {
     let needle = filter.trim().to_lowercase();
     let marked_size: u64 = d.marked.iter().filter_map(|&(g, _)| d.groups.get(g).map(|gr| gr.size)).sum();
+    // All of what is listed exists at once, so there is an end to it.
+    let mut files = 0;
+    let shown = d.groups.iter().take_while(|g| { files += g.files.len(); files <= 1500 }).count().clamp(1, 300);
     let groups: Vec<DupGroup> = d
         .groups
         .iter()
         .enumerate()
         .filter(|(_, g)| needle.is_empty() || g.files.iter().any(|f| f.path.to_string_lossy().to_lowercase().contains(&needle)))
-        .take(300)
+        .take(shown)
         .map(|(gi, g)| DupGroup {
             index: gi as i32,
             size: format_size(g.size).into(),
@@ -1009,8 +1031,8 @@ fn build_dup_state(d: &super::state::DupsData, filter: &str) -> DupState {
         })
         .collect();
     let mut status = d.status.clone();
-    if d.groups.len() > 300 {
-        status.push_str(&format!(" · showing the first 300 of {}", format_count(d.groups.len() as u64)));
+    if d.groups.len() > shown {
+        status.push_str(&format!(" · showing the first {shown} of {}", format_count(d.groups.len() as u64)));
     }
     DupState {
         root: d.root.as_str().into(),
@@ -1086,243 +1108,433 @@ pub fn samples_dir() -> PathBuf {
     std::env::var_os("CAIRN_SAMPLES").map(PathBuf::from).unwrap_or_else(|| project_dir().join("samples"))
 }
 
-/// `--snapshot <screen> [file.png]`: opens a screen, waits for it to settle,
+/// Opens a screen for a picture of it.
+fn open_scene(app: &mut App, screen: &str) {
+    let samples = samples_dir();
+    let project = project_dir();
+    let p = 0;
+    match screen {
+        "folder" => app.navigate_to(p, Location::Folder(project.clone())),
+        "go-to" => {
+            // Every file of the project can be found by name.
+            let _ = cairn::search::index::rebuild(&app.data_dir.join("index.db"), &project, &AtomicBool::new(false), &|_| {});
+            app.db.add_index_root(&project);
+            app.navigate_to(p, Location::Folder(project.clone()));
+        }
+        "column-view" => {
+            app.navigate_to(p, Location::Folder(project.clone()));
+            app.panes[p].pending_select = vec![project.join("src")];
+            app.set_view(p, 3);
+        }
+        "grid" => {
+            app.navigate_to(p, Location::Folder(samples.clone()));
+            app.set_view(p, 2);
+        }
+        "split" => {
+            app.navigate_to(p, Location::Folder(project.clone()));
+            app.toggle_split();
+            app.navigate_to(1, Location::Folder(samples.clone()));
+        }
+        "preview" => {
+            app.navigate_to(p, Location::Folder(samples.clone()));
+            app.ui().global::<LayoutData>().set_preview_visible(true);
+            app.panes[p].pending_select = vec![samples.join("hello.rs")];
+        }
+        sc if sc.starts_with("preview:") || sc.starts_with("zoom:") => {
+            let file = sc.split_once(':').map(|x| x.1).unwrap_or("");
+            // A bare name is in samples/; an absolute path (after "|") anywhere.
+            let target = match file.strip_prefix('|') { Some(abs) => PathBuf::from(abs), None => samples.join(file) };
+            let folder = target.parent().map(Path::to_path_buf).unwrap_or_else(|| samples.clone());
+            app.navigate_to(p, Location::Folder(folder));
+            app.ui().global::<LayoutData>().set_preview_visible(true);
+            app.panes[p].pending_select = vec![target];
+        }
+        "recycle" => app.navigate_to(p, Location::RecycleBin),
+        "blocked" => {
+            app.navigate_to(p, Location::Folder(samples.clone()));
+            app.explain_blocked(Path::new("Documents"));
+        }
+        "picker" => {
+            app.navigate_to(p, Location::Folder(samples.clone()));
+            app.pick(super::picker::Ask::new(super::picker::Want::Files, "Open", "Open").types(&[("All files", &[]), ("Pictures", &["png", "jpg"])]), |_, _| {});
+        }
+        "saver" => app.pick(super::picker::Ask::new(super::picker::Want::Save, "Save as", "Save").types(&[("Text document", &["txt"]), ("Markdown", &["md"])]).dir(Some(samples.clone())).name("notes.txt"), |_, _| {}),
+        "place-menu" | "drive-menu" | "folder-menu" | "file-menu" | "tag-menu" | "head-menu" | "more-menu" | "ask-delete" | "ask-name" | "ask-exists" | "ask-password" | "tag-names" | "runner" | "find" | "newfile" | "props" | "quick" | "tidy" | "pack" | "note" | "tags" | "columns" | "grouped" | "deep" | "shelf" | "view-menu" | "sort-menu" | "new-menu" => app.navigate_to(p, Location::Folder(samples.clone())),
+        "compare" => {
+            app.navigate_to(p, Location::Folder(project.join("src")));
+            app.toggle_split();
+            app.navigate_to(1, Location::Folder(project.join("ui")));
+        }
+        "address" => app.navigate_to(p, Location::Home),
+        "home-list" => {
+            app.navigate_to(p, Location::Home);
+            app.ui().global::<HomeData>().set_view(1);
+        }
+        "settings-find" => {
+            app.navigate_to(p, Location::Settings);
+            app.filter_changed(p, "hidden");
+        }
+        sc if sc.starts_with("find:") => {
+            // find:<file>:<words>
+            let mut parts = sc.splitn(3, ':').skip(1);
+            let file = parts.next().unwrap_or("").to_string();
+            app.navigate_to(p, Location::Folder(samples.clone()));
+            app.ui().global::<LayoutData>().set_preview_visible(true);
+            app.panes[p].pending_select = vec![samples.join(file)];
+        }
+        sc if sc.starts_with("shell:") => {
+            // shell:<profile id>[+<profile id>…]
+            app.navigate_to(p, Location::Folder(samples.clone()));
+            app.ui().global::<TermData>().set_panel_height(330.0);
+            for id in sc[6..].split('+') {
+                if let Some(pr) = app.term_profiles().into_iter().find(|x| x.id == id) {
+                    app.term_open(pr, samples.clone());
+                }
+            }
+        }
+        sc if sc.starts_with("grid:|") => {
+            app.navigate_to(p, Location::Folder(PathBuf::from(&sc[6..])));
+            app.set_view(p, 2);
+        }
+        "personalize" => app.navigate_to(p, Location::Settings),
+        "layout" | "terminal-settings" | "shortcuts" => {
+            app.ui().global::<Prefs>().set_section(match screen { "layout" => 7, "shortcuts" => 2, _ => 4 });
+            app.navigate_to(p, Location::Settings);
+        }
+        "terminal" => {
+            app.navigate_to(p, Location::Folder(samples.clone()));
+            app.toggle_terminal();
+        }
+        "archive" => app.navigate_to(p, Location::Archive(samples.join("bundle.zip"), "src/".into())),
+        "narrow-ops" => {
+            app.ui().window().set_size(slint::LogicalSize::new(720.0, 560.0));
+            app.navigate_to(p, Location::Home);
+            app.ui().global::<OpsData>().set_drawer_open(true);
+        }
+        "narrow" => {
+            app.ui().window().set_size(slint::LogicalSize::new(720.0, 560.0));
+            app.navigate_to(p, Location::Folder(project.clone()));
+        }
+        "preview-pdf" => {
+            app.navigate_to(p, Location::Folder(samples.clone()));
+            app.ui().global::<LayoutData>().set_preview_visible(true);
+            app.panes[p].pending_select = vec![samples.join("sample.pdf")];
+        }
+        "search" => {
+            app.navigate_to(p, Location::Search(project.clone()));
+            let st = SearchState { query: "ext:rs".into(), ..Default::default() };
+            app.search_run(p, st);
+        }
+        "storage" => {
+            app.navigate_to(p, Location::Storage(project.join("src")));
+            app.storage_scan(p, &project.join("src").to_string_lossy());
+        }
+        "duplicates" => {
+            app.navigate_to(p, Location::Duplicates(samples.clone()));
+        }
+        "settings" => app.navigate_to(p, Location::Settings),
+        sc if sc.starts_with("section:") => {
+            app.navigate_to(p, Location::Settings);
+            app.ui().global::<Prefs>().set_section(sc[8..].parse().unwrap_or(0));
+        }
+        "empty" => {
+            // A folder without files that is always there.
+            let dir = app.data_dir.join("empty folder");
+            let _ = std::fs::create_dir_all(&dir);
+            app.navigate_to(p, Location::Folder(dir));
+        }
+        "opening" => {
+            app.navigate_to(p, Location::Home);
+            app.ui().global::<Opening>().set_showing(false);
+            slint::Timer::single_shot(std::time::Duration::ZERO, || {
+                super::with_app(|a| a.ui().global::<Opening>().set_showing(true));
+            });
+        }
+        "keyboard" => {
+            app.navigate_to(p, Location::Settings);
+            app.ui().global::<Prefs>().set_section(2);
+        }
+        "palette" => app.open_palette(),
+        "operations" => {
+            app.ui().global::<OpsData>().set_drawer_open(true);
+            app.ui().global::<OpsData>().set_drawer_tab(1);
+        }
+        "rename" => {
+            app.navigate_to(p, Location::Folder(samples.clone()));
+        }
+        "menu" => {
+            app.navigate_to(p, Location::Folder(samples.clone()));
+        }
+        _ => app.navigate_to(p, Location::Home),
+    }
+    if let Some(w) = std::env::var("CAIRN_PREVIEW_WIDTH").ok().and_then(|w| w.parse().ok()) {
+        app.ui().global::<LayoutData>().set_preview_width(w);
+    }
+    if let Ok(t) = std::env::var("CAIRN_SNAPSHOT_THEME") {
+        app.choose_theme(&t);
+    }
+    if screen.ends_with("-light") || std::env::var("CAIRN_SNAPSHOT_LIGHT").is_ok() {
+        app.settings.theme = 1;
+        app.apply_theme();
+    }
+}
+
+/// The second step some screens need once the folder has loaded.
+fn finish_scene(app: &mut App, screen: &str) {
+    match screen {
+        "rename" => {
+            app.pane().model.select_all();
+            app.open_batch_rename();
+            let ui = app.ui();
+            ui.global::<Dialogs>().set_rename_template("sample-{n:2}".into());
+            app.rename_dialog_changed();
+        }
+        "go-to" => {
+            app.open_palette();
+            app.ui().global::<Dialogs>().set_palette_query("re".into()); // rename, refresh, report
+            app.palette_filter("re");
+        }
+        "menu" => {
+            app.pane().model.select_row(0, false, false);
+            app.row_context(0, 0, 420.0, 220.0);
+        }
+        "terminal" => {
+            for k in "Get-ChildItem *.md | Select-Object Name, Length".chars() {
+                app.term_key(&k.to_string(), false, false, false);
+            }
+            app.term_key("\n", false, false, false);
+        }
+        "shells-menu" => app.term_menu(420.0, 300.0),
+        "newfile" => app.open_new_file(None),
+        "props" => {
+            app.pane().model.select_row(2, false, false);
+            app.show_properties();
+        }
+        "quick" => {
+            let row = app.pane().model.row_of_path(&samples_dir().join("report.docx")).unwrap_or(0);
+            app.pane().model.select_row(row, false, false);
+            app.quick_look();
+        }
+        "tidy" | "compare" => {
+            app.run_command(screen);
+        }
+        "note" => app.run_command("folder-note"),
+        "place-menu" => app.place_context(&samples_dir().to_string_lossy(), "quick", 200.0, 120.0),
+        "drive-menu" => app.place_context("C:\\", "drive", 200.0, 120.0),
+        "folder-menu" => app.background_context(0, 400.0, 60.0),
+        "file-menu" => app.row_context(0, 3, 400.0, 20.0),
+        "tag-menu" => {
+            app.row_context(0, 3, 400.0, 60.0);
+            app.menu_run("menu:tags");
+        }
+        "head-menu" => app.header_menu(0, 0, 400.0, 20.0),
+        "more-menu" => app.open_toolbar_menu("more", 700.0, 60.0),
+        "ask-delete" => {
+            app.pane().model.select_row(3, false, false);
+            app.run_command("delete-permanent");
+        }
+        "ask-name" => app.ask_input(super::InputPurpose::NewFolder(samples_dir()), "New folder", "Name", "New folder", "Create", -1),
+        "ask-exists" => {
+            let ui = app.ui();
+            let d = ui.global::<Dialogs>();
+            d.set_conflict_name("report.docx".into());
+            d.set_conflict_source("39.2 KB\nModified 12 Dec 2026, 14:20\nD:\\Backup\\report.docx".into());
+            d.set_conflict_target("38.7 KB\nModified 9 Dec 2026, 09:05\nC:\\Work\\report.docx".into());
+            d.set_conflict_remaining("3 waiting".into());
+            d.set_conflict_visible(true);
+        }
+        "ask-password" => app.ask_archive_password(samples_dir().join("bundle.zip"), true, |_| {}),
+        "tag-names" => {
+            app.feature_menu_run("tags-rename");
+        }
+        "runner" => app.run_command("run-command"),
+        "find" => {
+            let row = app.pane().model.row_of_path(&samples_dir().join("report.docx")).unwrap_or(0);
+            app.pane().model.select_row(row, false, false);
+            app.ui().global::<LayoutData>().set_preview_visible(true);
+            app.ui().global::<PreviewData>().set_find_open(true);
+        }
+        "pack" => {
+            app.pane().model.select_all();
+            app.run_command("compress");
+        }
+        "columns" => app.column_menu(0, 3, 700.0, 170.0),
+        "grouped" => app.set_group(0, Some(cairn::fs::columns::Col::Type)),
+        "deep" => app.filter_changed(0, "main"),
+        "shelf" => {
+            app.pane().model.select_all();
+            app.run_command("shelf-add");
+        }
+        "view-menu" => app.open_toolbar_menu("view", 600.0, 60.0),
+        "sort-menu" => app.open_toolbar_menu("sort", 520.0, 60.0),
+        "new-menu" => app.open_toolbar_menu("new", 260.0, 60.0),
+        "address" => app.run_command("address"),
+        sc if sc.starts_with("find:") => {
+            let q = sc.splitn(3, ':').nth(2).unwrap_or("").to_string();
+            app.ui().global::<PreviewData>().set_find_open(true);
+            app.preview_find(&q);
+        }
+        sc if sc.starts_with("shell:") => {
+            let cmd = std::env::var("CAIRN_SNAPSHOT_TYPE").unwrap_or_else(|_| "ls -la --color".into());
+            for k in cmd.chars() {
+                app.term_key(&k.to_string(), false, false, false);
+            }
+            app.term_key("\n", false, false, false);
+        }
+        sc if sc.starts_with("zoom:") => {
+            let ui = app.ui();
+            let pd = ui.global::<PreviewData>();
+            pd.set_zoom(2.0);
+            pd.set_text_zoom(1.6);
+            app.preview_zoom_changed(0.0);
+        }
+        _ => {}
+    }
+}
+
+fn save_picture(ui: &AppWindow, out: &Path) {
+    match ui.window().take_snapshot() {
+        Ok(buf) => {
+            let img = image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec());
+            match img.map(|i| i.save(out)) {
+                Some(Ok(())) => println!("snapshot saved: {}", out.display()),
+                Some(Err(e)) => eprintln!("snapshot failed: {e}"),
+                None => eprintln!("snapshot failed: bad buffer"),
+            }
+        }
+        Err(e) => eprintln!("snapshot failed: {e}"),
+    }
+}
+
+/// `--snapshot <screen>=<file.png>`: opens a screen, waits for it to settle,
 /// saves a PNG of the window and exits. Used to check screens visually.
 pub fn schedule_snapshot(ui: &AppWindow, spec: String) {
     let mut parts = spec.splitn(2, '=');
     let screen = parts.next().unwrap_or("home").to_string();
     let out = parts.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("snapshot-{screen}.png")));
-    let samples = samples_dir();
-    let project = project_dir();
-    super::with_app(move |app| {
-        let p = 0;
-        match screen.as_str() {
-            "folder" => app.navigate_to(p, Location::Folder(project.clone())),
-            "grid" => {
-                app.navigate_to(p, Location::Folder(samples.clone()));
-                app.set_view(p, 2);
-            }
-            "split" => {
-                app.navigate_to(p, Location::Folder(project.clone()));
-                app.toggle_split();
-                app.navigate_to(1, Location::Folder(samples.clone()));
-            }
-            "preview" => {
-                app.navigate_to(p, Location::Folder(samples.clone()));
-                app.ui().global::<LayoutData>().set_preview_visible(true);
-                app.panes[p].pending_select = vec![samples.join("hello.rs")];
-            }
-            sc if sc.starts_with("preview:") || sc.starts_with("zoom:") => {
-                let file = sc.split_once(':').map(|x| x.1).unwrap_or("");
-                // A bare name is in samples/; an absolute path (after "|") anywhere.
-                let target = match file.strip_prefix('|') { Some(abs) => PathBuf::from(abs), None => samples.join(file) };
-                let folder = target.parent().map(Path::to_path_buf).unwrap_or_else(|| samples.clone());
-                app.navigate_to(p, Location::Folder(folder));
-                app.ui().global::<LayoutData>().set_preview_visible(true);
-                app.panes[p].pending_select = vec![target];
-            }
-            "recycle" => app.navigate_to(p, Location::RecycleBin),
-            "picker" => {
-                app.navigate_to(p, Location::Folder(samples.clone()));
-                app.pick(super::picker::Ask::new(super::picker::Want::Files, "Open", "Open").types(&[("All files", &[]), ("Pictures", &["png", "jpg"])]), |_, _| {});
-            }
-            "saver" => app.pick(super::picker::Ask::new(super::picker::Want::Save, "Save as", "Save").types(&[("Text document", &["txt"]), ("Markdown", &["md"])]).dir(Some(samples.clone())).name("notes.txt"), |_, _| {}),
-            "newfile" | "props" | "quick" | "tidy" | "pack" | "note" | "tags" | "columns" | "grouped" | "deep" | "shelf" | "view-menu" | "sort-menu" | "new-menu" => app.navigate_to(p, Location::Folder(samples.clone())),
-            "compare" => {
-                app.navigate_to(p, Location::Folder(project.join("src")));
-                app.toggle_split();
-                app.navigate_to(1, Location::Folder(project.join("ui")));
-            }
-            "address" => app.navigate_to(p, Location::Home),
-            "home-list" => {
-                app.navigate_to(p, Location::Home);
-                app.ui().global::<HomeData>().set_view(1);
-            }
-            "settings-find" => {
-                app.navigate_to(p, Location::Settings);
-                app.filter_changed(p, "hidden");
-            }
-            sc if sc.starts_with("find:") => {
-                // find:<file>:<words>
-                let mut parts = sc.splitn(3, ':').skip(1);
-                let file = parts.next().unwrap_or("").to_string();
-                app.navigate_to(p, Location::Folder(samples.clone()));
-                app.ui().global::<LayoutData>().set_preview_visible(true);
-                app.panes[p].pending_select = vec![samples.join(file)];
-            }
-            sc if sc.starts_with("shell:") => {
-                // shell:<profile id>[+<profile id>…]
-                app.navigate_to(p, Location::Folder(samples.clone()));
-                app.ui().global::<TermData>().set_panel_height(330.0);
-                for id in sc[6..].split('+') {
-                    if let Some(pr) = app.term_profiles().into_iter().find(|x| x.id == id) {
-                        app.term_open(pr, samples.clone());
-                    }
-                }
-            }
-            sc if sc.starts_with("grid:|") => {
-                app.navigate_to(p, Location::Folder(PathBuf::from(&sc[6..])));
-                app.set_view(p, 2);
-            }
-            "personalize" => app.navigate_to(p, Location::Settings),
-            "layout" | "terminal-settings" | "shortcuts" => {
-                app.ui().global::<Prefs>().set_section(match screen.as_str() { "layout" => 7, "shortcuts" => 2, _ => 4 });
-                app.navigate_to(p, Location::Settings);
-            }
-            "terminal" => {
-                app.navigate_to(p, Location::Folder(samples.clone()));
-                app.toggle_terminal();
-            }
-            "archive" => app.navigate_to(p, Location::Archive(samples.join("bundle.zip"), "src/".into())),
-            "narrow-ops" => {
-                app.ui().window().set_size(slint::LogicalSize::new(720.0, 560.0));
-                app.navigate_to(p, Location::Home);
-                app.ui().global::<OpsData>().set_drawer_open(true);
-            }
-            "narrow" => {
-                app.ui().window().set_size(slint::LogicalSize::new(720.0, 560.0));
-                app.navigate_to(p, Location::Folder(project.clone()));
-            }
-            "preview-pdf" => {
-                app.navigate_to(p, Location::Folder(samples.clone()));
-                app.ui().global::<LayoutData>().set_preview_visible(true);
-                app.panes[p].pending_select = vec![samples.join("sample.pdf")];
-            }
-            "search" => {
-                app.navigate_to(p, Location::Search(project.clone()));
-                let st = SearchState { query: "ext:rs".into(), ..Default::default() };
-                app.search_run(p, st);
-            }
-            "storage" => {
-                app.navigate_to(p, Location::Storage(project.join("src")));
-                app.storage_scan(p, &project.join("src").to_string_lossy());
-            }
-            "duplicates" => {
-                app.navigate_to(p, Location::Duplicates(samples.clone()));
-            }
-            "settings" => app.navigate_to(p, Location::Settings),
-            "keyboard" => {
-                app.navigate_to(p, Location::Settings);
-                app.ui().global::<Prefs>().set_section(2);
-            }
-            "palette" => app.open_palette(),
-            "operations" => {
-                app.ui().global::<OpsData>().set_drawer_open(true);
-                app.ui().global::<OpsData>().set_drawer_tab(1);
-            }
-            "rename" => {
-                app.navigate_to(p, Location::Folder(samples.clone()));
-            }
-            "menu" => {
-                app.navigate_to(p, Location::Folder(samples.clone()));
-            }
-            _ => app.navigate_to(p, Location::Home),
-        }
-        if let Some(w) = std::env::var("CAIRN_PREVIEW_WIDTH").ok().and_then(|w| w.parse().ok()) {
-            app.ui().global::<LayoutData>().set_preview_width(w);
-        }
-        if let Ok(t) = std::env::var("CAIRN_SNAPSHOT_THEME") {
-            app.choose_theme(&t);
-        }
-        if screen.ends_with("-light") || std::env::var("CAIRN_SNAPSHOT_LIGHT").is_ok() {
-            app.settings.theme = 1;
-            app.apply_theme();
-        }
-    });
-    let weak = ui.as_weak();
-    let stage2 = ui.as_weak();
-    let screen2 = spec.split('=').next().unwrap_or("").to_string();
-    let second: u64 = std::env::var("CAIRN_SNAPSHOT_WAIT").ok().and_then(|w| w.parse::<u64>().ok()).unwrap_or(0) / 2;
-    // Some screens need a second step once the folder has loaded.
-    slint::Timer::single_shot(Duration::from_millis(1200 + second), move || {
-        let _ = stage2;
-        super::with_app(move |app| match screen2.as_str() {
-            "rename" => {
-                app.pane().model.select_all();
-                app.open_batch_rename();
-                let ui = app.ui();
-                ui.global::<Dialogs>().set_rename_template("sample-{n:2}".into());
-                app.rename_dialog_changed();
-            }
-            "menu" => {
-                app.pane().model.select_row(0, false, false);
-                app.row_context(0, 0, 420.0, 220.0);
-            }
-            "terminal" => {
-                for k in "Get-ChildItem *.md | Select-Object Name, Length".chars() {
-                    app.term_key(&k.to_string(), false, false, false);
-                }
-                app.term_key("\n", false, false, false);
-            }
-            "shells-menu" => app.term_menu(420.0, 300.0),
-            "newfile" => app.open_new_file(None),
-            "props" => {
-                app.pane().model.select_row(2, false, false);
-                app.show_properties();
-            }
-            "quick" => {
-                let row = app.pane().model.row_of_path(&samples_dir().join("report.docx")).unwrap_or(0);
-                app.pane().model.select_row(row, false, false);
-                app.quick_look();
-            }
-            "tidy" | "compare" => {
-                app.run_command(&screen2);
-            }
-            "note" => app.run_command("folder-note"),
-            "pack" => {
-                app.pane().model.select_all();
-                app.run_command("compress");
-            }
-            "columns" => app.column_menu(0, 3, 700.0, 170.0),
-            "grouped" => app.set_group(0, Some(cairn::fs::columns::Col::Type)),
-            "deep" => app.filter_changed(0, "main"),
-            "shelf" => {
-                app.pane().model.select_all();
-                app.run_command("shelf-add");
-            }
-            "view-menu" => app.open_toolbar_menu("view", 600.0, 60.0),
-            "sort-menu" => app.open_toolbar_menu("sort", 520.0, 60.0),
-            "new-menu" => app.open_toolbar_menu("new", 260.0, 60.0),
-            "address" => app.run_command("address"),
-            sc if sc.starts_with("find:") => {
-                let q = sc.splitn(3, ':').nth(2).unwrap_or("").to_string();
-                app.ui().global::<PreviewData>().set_find_open(true);
-                app.preview_find(&q);
-            }
-            sc if sc.starts_with("shell:") => {
-                let cmd = std::env::var("CAIRN_SNAPSHOT_TYPE").unwrap_or_else(|_| "ls -la --color".into());
-                for k in cmd.chars() {
-                    app.term_key(&k.to_string(), false, false, false);
-                }
-                app.term_key("\n", false, false, false);
-            }
-            sc if sc.starts_with("zoom:") => {
-                let ui = app.ui();
-                let pd = ui.global::<PreviewData>();
-                pd.set_zoom(2.0);
-                pd.set_text_zoom(1.6);
-                app.preview_zoom_changed(0.0);
-            }
-            _ => {}
-        });
-    });
+    let wait = |name: &str| -> u64 { std::env::var(name).ok().and_then(|w| w.parse().ok()).unwrap_or(0) };
     // Slow starters (WSL, Cloud Shell) can ask for more time.
-    let extra: u64 = std::env::var("CAIRN_SNAPSHOT_WAIT").ok().and_then(|w| w.parse().ok()).unwrap_or(0);
+    let extra = wait("CAIRN_SNAPSHOT_WAIT");
+    let first = screen.clone();
+    super::with_app(move |app| open_scene(app, &first));
+    slint::Timer::single_shot(Duration::from_millis(1200 + extra / 2), move || super::with_app(move |app| finish_scene(app, &screen)));
+    let weak = ui.as_weak();
     slint::Timer::single_shot(Duration::from_millis(2600 + extra), move || {
         if let Some(ui) = weak.upgrade() {
-            match ui.window().take_snapshot() {
-                Ok(buf) => {
-                    let img = image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec());
-                    match img.map(|i| i.save(&out)) {
-                        Some(Ok(())) => println!("snapshot saved: {}", out.display()),
-                        Some(Err(e)) => eprintln!("snapshot failed: {e}"),
-                        None => eprintln!("snapshot failed: bad buffer"),
-                    }
-                }
-                Err(e) => eprintln!("snapshot failed: {e}"),
-            }
+            save_picture(&ui, &out);
         }
         let _ = slint::quit_event_loop();
     });
 }
 
+/// `--tour <file>`: many pictures from one window that stays out of sight.
+/// Each line is `screen size options = file`, e.g.
+/// `folder 1280x720 split preview terminal = split.png`.
+pub fn run_tour(ui: &AppWindow, list: &str) {
+    let lines: Vec<String> = std::fs::read_to_string(list).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
+    tour_step(ui.as_weak(), std::rc::Rc::new(lines), 0);
+}
+
+fn tour_step(weak: slint::Weak<AppWindow>, lines: std::rc::Rc<Vec<String>>, at: usize) {
+    let Some(line) = lines.get(at).cloned() else {
+        let _ = slint::quit_event_loop();
+        return;
+    };
+    let (what, out) = line.split_once(" = ").unwrap_or((&line, "tour.png"));
+    let words: Vec<String> = what.split_whitespace().map(String::from).collect();
+    let (screen, out) = (words.first().cloned().unwrap_or_default(), PathBuf::from(out.trim()));
+    let options = words[1.min(words.len())..].to_vec();
+    let has = move |o: &str| options.iter().any(|x| x == o);
+    let size = words.iter().find_map(|w| w.split_once('x').and_then(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)))).unwrap_or((1280.0, 720.0));
+    let first = screen.clone();
+    // `at350`: the picture is taken so many milliseconds after the start.
+    let early = words.iter().find_map(|w| w.strip_prefix("at")?.parse::<u64>().ok());
+    let zoom = words.iter().find_map(|w| w.strip_prefix("zoom")?.parse::<i32>().ok()).unwrap_or(100);
+    let hour = words.iter().find_map(|w| w.strip_prefix("hour")?.parse::<i32>().ok());
+    super::with_app(move |app| {
+        app.reset_for_tour();
+        let ui = app.ui();
+        let prefs = ui.global::<Prefs>();
+        prefs.set_contrast(if has("strong") { 1 } else { 2 });
+        prefs.set_bold_text(has("bold"));
+        prefs.set_roomy(has("roomy"));
+        prefs.set_safe_colours(has("safe"));
+        ui.global::<Motion>().set_on(has("moving"));
+        app.put_zoom(zoom);
+        let k = super::zoom::system_scale(ui.window());
+        ui.window().set_size(slint::PhysicalSize::new((size.0 * k) as u32, (size.1 * k) as u32));
+        let l = ui.global::<LayoutData>();
+        l.set_sidebar_visible(!has("nosidebar"));
+        l.set_sidebar_rail(has("rail"));
+        app.settings.theme = if has("light") { 1 } else { 2 };
+        app.apply_theme();
+        open_scene(app, &first);
+        if has("split") && !app.split {
+            app.toggle_split();
+            app.navigate_to(1, Location::Folder(samples_dir()));
+        }
+        if has("preview") {
+            l.set_preview_visible(true);
+            app.panes[app.active].pending_select = vec![samples_dir().join("report.docx"), project_dir().join("docs")];
+        }
+        l.set_preview_wide(has("wide"));
+        if has("terminal") {
+            app.toggle_terminal();
+        }
+        if let Some(h) = hour {
+            ui.global::<HomeData>().set_hour(h);
+        }
+    });
+    let weak2 = weak.clone();
+    slint::Timer::single_shot(Duration::from_millis(if early.is_some() { 1 } else { 900 }), move || {
+        super::with_app(move |app| finish_scene(app, &screen));
+        slint::Timer::single_shot(Duration::from_millis(early.unwrap_or(900)), move || {
+            if let Some(ui) = weak2.upgrade() {
+                save_picture(&ui, &out);
+                ui.global::<Opening>().set_showing(false);
+            }
+            tour_step(weak2, lines, at + 1);
+        });
+    });
+}
+
+impl App {
+    /// Back to a plain window between two pictures.
+    pub(super) fn reset_for_tour(&mut self) {
+        let ui = self.ui();
+        for _ in 0..3 {
+            self.close_overlay();
+        }
+        let d = ui.global::<Dialogs>();
+        d.set_menu_visible(false);
+        d.set_rename_visible(false);
+        d.set_palette_visible(false);
+        d.set_input_visible(false);
+        d.set_confirm_visible(false);
+        d.set_conflict_visible(false);
+        d.set_runner_visible(false);
+        d.set_toast_visible(false);
+        ui.global::<Overlays>().set_picker_visible(false);
+        ui.global::<Overlays>().set_quick_visible(false);
+        ui.global::<Overlays>().set_password_visible(false);
+        ui.global::<ColumnMenu>().set_visible(false);
+        ui.global::<OpsData>().set_drawer_open(false);
+        ui.global::<Prefs>().set_section(0);
+        ui.global::<PreviewData>().set_find_open(false);
+        ui.global::<LayoutData>().set_preview_visible(false);
+        ui.global::<LayoutData>().set_preview_width(330.0);
+        ui.global::<LayoutData>().set_preview_wide(false);
+        ui.global::<HomeData>().set_view(0);
+        if ui.global::<TermData>().get_visible() {
+            self.toggle_terminal();
+        }
+        self.run_command("shelf-clear");
+        if self.split {
+            self.toggle_split();
+        }
+        self.activate_pane(0);
+        self.set_view(0, 0);
+        self.filter_changed(0, "");
+        self.set_group(0, None);
+    }
+}
