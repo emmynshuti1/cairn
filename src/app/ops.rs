@@ -877,7 +877,11 @@ impl App {
         if self.latest_op == Some(id) {
             self.latest_op = None;
         }
-        if self.latest_op.is_none() && std::mem::take(&mut self.undo_waits) {
+        self.undo_if_waiting();
+    }
+
+    fn undo_if_waiting(&mut self) {
+        if self.latest_op.is_none() && self.undoing == 0 && std::mem::take(&mut self.undo_waits) {
             slint::Timer::single_shot(Duration::ZERO, || super::with_app(|a| a.undo_latest()));
         }
     }
@@ -1150,6 +1154,12 @@ impl App {
             }
             return;
         }
+        // One after the other: the older operation may need what the undo at
+        // work is just bringing back.
+        if self.undoing > 0 {
+            self.undo_waits = true;
+            return;
+        }
         let Some(id) = self.history.iter().find(|h| h.undo_status().0).map(|h| h.id) else {
             self.toast("Nothing to undo.", 0, None);
             return;
@@ -1192,6 +1202,7 @@ impl App {
             h.undone = true;
         }
         self.refresh_history_rows();
+        self.undoing += 1;
         std::thread::spawn(move || {
             cairn::platform::thumbs::com_init(true);
             let problems = history::run_direct(&plan);
@@ -1204,7 +1215,12 @@ impl App {
                 if let Some(spec) = job {
                     app.submit_job(spec);
                 }
+                // An operation begun meanwhile is still the newest.
+                let newest = app.latest_op;
                 app.record(OpKind::Undo, format!("Undid: {summary}"), vec![]);
+                app.latest_op = newest;
+                app.undoing -= 1;
+                app.undo_if_waiting();
                 app.refresh_folders(&folders);
                 if problems.is_empty() {
                     app.toast(format!("Undid: {summary}"), 1, None);

@@ -33,11 +33,14 @@ pub struct Cell {
     /// '\0' marks the second half of a double-width character.
     pub ch: char,
     pub style: Style,
+    /// In the last column: the text goes on in the next line, which only
+    /// began because this one was full.
+    pub goes_on: bool,
 }
 
 impl Default for Cell {
     fn default() -> Cell {
-        Cell { ch: ' ', style: Style::default() }
+        Cell { ch: ' ', style: Style::default(), goes_on: false }
     }
 }
 
@@ -316,6 +319,9 @@ impl Screen {
         }
         let wide = is_wide(c);
         if self.wrap_pending {
+            if let Some(last) = self.grid.get_mut(self.cy).and_then(|l| l.last_mut()) {
+                last.goes_on = true;
+            }
             self.cx = 0;
             self.linefeed();
             self.wrap_pending = false;
@@ -328,11 +334,11 @@ impl Screen {
         let style = self.style;
         if let Some(line) = self.grid.get_mut(self.cy) {
             if let Some(cell) = line.get_mut(self.cx) {
-                *cell = Cell { ch: c, style };
+                *cell = Cell { ch: c, style, goes_on: false };
             }
             if wide {
                 if let Some(cell) = line.get_mut(self.cx + 1) {
-                    *cell = Cell { ch: '\0', style };
+                    *cell = Cell { ch: '\0', style, goes_on: false };
                 }
                 self.cx = (self.cx + 1).min(self.cols - 1);
             }
@@ -388,7 +394,7 @@ impl Screen {
 
     /// Erased cells take the current background colour, as in xterm.
     fn blank(&self) -> Cell {
-        Cell { ch: ' ', style: Style { bg: self.style.bg, ..Style::default() } }
+        Cell { ch: ' ', style: Style { bg: self.style.bg, ..Style::default() }, goes_on: false }
     }
 
     fn clear_range(&mut self, y: usize, x0: usize, x1: usize) {
@@ -637,13 +643,23 @@ impl Screen {
     /// Text between two (line, column) positions, in either order.
     pub fn text_between(&self, a: (usize, usize), b: (usize, usize)) -> String {
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        let mut out = Vec::new();
-        for l in a.0..=b.0.min(self.total_lines().saturating_sub(1)) {
+        let mut out = String::new();
+        let last = b.0.min(self.total_lines().saturating_sub(1));
+        for l in a.0..=last {
             let from = if l == a.0 { a.1 } else { 0 };
             let to = if l == b.0 { b.1 } else { usize::MAX };
-            out.push(self.line_range(l, from, to));
+            // What was only wrapped to fit stays one line, with its spaces.
+            match self.line(l).filter(|c| l < last && c.last().is_some_and(|c| c.goes_on)) {
+                Some(cells) => out.extend(cells[from.min(cells.len())..].iter().map(|c| c.ch).filter(|&c| c != '\0')),
+                None => {
+                    out.push_str(&self.line_range(l, from, to));
+                    if l < last {
+                        out.push_str("\r\n");
+                    }
+                }
+            }
         }
-        out.join("\r\n")
+        out
     }
 }
 
@@ -676,6 +692,8 @@ mod tests {
         let mut s = Screen::new(10, 3);
         s.feed(b"hello\r\nworld 12345678");
         assert_eq!(screen_text(&s), vec!["hello", "world 1234", "5678"]);
+        // Copied, a wrapped line is one again.
+        assert_eq!(s.text_between((0, 0), (2, 10)), "hello\r\nworld 12345678");
     }
 
     #[test]

@@ -225,13 +225,25 @@ fn steps() -> Vec<Step> {
         expect("deleted", |_, t| !t.join("one.txt").exists()),
         act("undo the delete", |a, _| a.run_command("undo")),
         expect("restored from the Recycle Bin", |_, t| t.join("one.txt").exists()),
-        expect("and nothing older was undone", |a, t| !a.undo_waits && a.latest_op.is_none() && t.join("Alpha").join("two (2).txt").exists()),
+        expect("and nothing older was undone", |a, t| !a.undo_waits && a.undoing == 0 && a.latest_op.is_none() && t.join("Alpha").join("two (2).txt").exists() && a.panes[0].model.row_of_path(&t.join("one.txt")).is_some()),
         act("delete it and press Ctrl+Z in the same moment", |a, _| {
             select(a, &["one.txt"]);
             a.run_command("delete");
             a.run_command("undo");
         }),
-        expect("the delete itself was undone", |a, t| !a.undo_waits && a.latest_op.is_none() && t.join("one.txt").exists() && t.join("Alpha").join("two (2).txt").exists() && a.history.iter().filter(|h| h.undone).count() == 4),
+        expect("the delete itself was undone", |a, t| !a.undo_waits && a.undoing == 0 && a.latest_op.is_none() && t.join("one.txt").exists() && t.join("Alpha").join("two (2).txt").exists() && a.history.iter().filter(|h| h.undone).count() == 4),
+        act("rename it twice", |a, t| {
+            std::fs::write(t.join("first.txt"), "x").unwrap();
+            std::fs::rename(t.join("first.txt"), t.join("second.txt")).unwrap();
+            a.record(cairn::fs::history::OpKind::Rename, "Renamed \"first.txt\"".into(), vec![cairn::fs::jobs::Effect::Moved { from: t.join("first.txt"), to: t.join("second.txt") }]);
+            std::fs::rename(t.join("second.txt"), t.join("third.txt")).unwrap();
+            a.record(cairn::fs::history::OpKind::Rename, "Renamed \"second.txt\"".into(), vec![cairn::fs::jobs::Effect::Moved { from: t.join("second.txt"), to: t.join("third.txt") }]);
+            a.run_command("undo");
+            a.run_command("undo");
+        }),
+        expect("Ctrl+Z twice at once undoes both, one after the other", |a, t| a.undoing == 0 && t.join("first.txt").exists() && !t.join("second.txt").exists() && !t.join("third.txt").exists()),
+        act("remove it", |_, t| std::fs::remove_file(t.join("first.txt")).unwrap()),
+        expect("the list is as before", |a, t| a.panes[0].model.row_of_path(&t.join("first.txt")).is_none() && a.panes[0].model.row_of_path(&t.join("one.txt")).is_some()),
         act("batch rename the .txt files", |a, _| {
             select(a, &["one.txt", "two.txt"]);
             a.open_batch_rename();
@@ -518,7 +530,7 @@ fn steps() -> Vec<Step> {
         }),
         expect("opens in Cairn's own terminal, in that folder", |a, t| a.ui().global::<TermData>().get_visible() && a.terms.tabs.len() == 2 && a.terms.active == 1 && a.terms.tabs[1].dir == t),
         act("say where it is", |a, _| type_line(a, if cfg!(windows) { "cd" } else { "pwd" })),
-        expect("the shell really is there", |a, t| a.term_text().replace('\n', "").contains(&*t.file_name().unwrap().to_string_lossy())),
+        expect("the shell really is there", |a, t| a.term_text().replace(['\r', '\n'], "").contains(&*t.file_name().unwrap().to_string_lossy())),
         act("close that one and hide the terminal", |a, _| {
             a.term_close(1);
             a.term_command("close");
@@ -1098,6 +1110,7 @@ pub fn run(ui: &AppWindow) {
                 } else if started.borrow().elapsed() > Duration::from_secs(if std::env::var_os("CI").is_some() { 25 } else { 8 }) {
                     println!("  state: {}", app.preview_debug());
                     println!("  message: {:?}, last operation: {:?}", app.ui().global::<Dialogs>().get_toast_text(), app.history.first().map(|h| &h.summary));
+                    println!("  history: {:?}, at work: {:?}, undo waits: {}", app.history.iter().take(9).map(|h| (h.undone, &h.summary)).collect::<Vec<_>>(), app.latest_op, app.undo_waits);
                     if name.contains("shell") {
                         println!("  terminal: {:?}", app.term_text());
                     }

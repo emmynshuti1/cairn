@@ -214,6 +214,8 @@ pub struct App {
     /// An operation that began after everything in the history and hasn't
     /// been entered there yet; and whether Ctrl+Z is waiting for it.
     pub latest_op: Option<u64>,
+    /// Undos that are at work.
+    pub undoing: usize,
     pub undo_waits: bool,
     pub side_jobs: HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub side_counter: u64,
@@ -493,6 +495,7 @@ pub fn start(snapshot: Option<String>, self_test: bool) -> Result<AppWindow, sli
         index_watch: None,
         quick_look_restore: None,
         latest_op: None,
+        undoing: 0,
         undo_waits: false,
         side_jobs: HashMap::new(),
         side_counter: 0,
