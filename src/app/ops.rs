@@ -743,8 +743,7 @@ impl App {
             self.error(format!("\"{new_name}\" already exists in this folder."));
             return;
         }
-        cairn::fs::watcher::let_go(&from);
-        let renamed = std::fs::rename(&from, &to);
+        let renamed = cairn::fs::watcher::rename(&from, &to);
         if renamed.is_ok() {
             self.follow_folders(&[(from.clone(), to.clone())]);
         }

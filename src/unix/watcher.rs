@@ -28,7 +28,12 @@ fn signature(path: &Path) -> u64 {
 }
 
 /// Watching doesn't keep a folder from being moved or deleted here.
-pub fn let_go(_path: &Path) {}
+pub struct Hold;
+
+#[must_use]
+pub fn hold(_path: &Path) -> Hold {
+    Hold
+}
 
 impl Watcher {
     /// Whether the folder is no longer there: deleted, or it or a folder

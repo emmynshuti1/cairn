@@ -2,7 +2,8 @@
 //!
 //! Watching holds a handle on the folder, and Windows doesn't move, rename
 //! or delete a folder while something inside it is held. So every operation
-//! first calls `let_go`, which ends the watching inside its folder.
+//! has a `hold` on its folder: that ends the watching inside it, and nothing
+//! in it is watched anew until the operation is over.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,13 +56,36 @@ impl Drop for Watch {
 
 static ALL: Mutex<Vec<Weak<Watch>>> = Mutex::new(Vec::new());
 
+/// What is being moved or deleted right now.
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// As long as this exists, nothing in the folder is watched.
+pub struct Hold(PathBuf);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap();
+        if let Some(i) = held.iter().position(|p| *p == self.0) {
+            held.swap_remove(i);
+        }
+    }
+}
+
+fn is_held(path: &Path) -> bool {
+    HELD.lock().unwrap().iter().any(|h| crate::fs::paths::is_within(path, h))
+}
+
 /// Stops watching `path` and everything inside it, so that it can be moved
-/// or deleted. The watchers then say that they have ended.
-pub fn let_go(path: &Path) {
+/// or deleted. The watchers then say that they have ended, and so does every
+/// new one until this is dropped.
+#[must_use]
+pub fn hold(path: &Path) -> Hold {
+    HELD.lock().unwrap().push(path.to_path_buf());
     let inside: Vec<Arc<Watch>> = ALL.lock().unwrap().iter().filter_map(Weak::upgrade).filter(|w| crate::fs::paths::is_within(&w.path, path)).collect();
     for w in inside {
         w.end();
     }
+    Hold(path.to_path_buf())
 }
 
 pub struct Watcher(Arc<Watch>);
@@ -139,6 +163,12 @@ impl Watcher {
         let mut all = ALL.lock().unwrap();
         all.retain(|w| w.strong_count() > 0);
         all.push(Arc::downgrade(&watch));
+        drop(all);
+        // Entered in the list first and asked then: whichever comes first, an
+        // operation that begins just now finds this one, or this finds it.
+        if is_held(path) {
+            watch.end();
+        }
         Some(Watcher(watch))
     }
 }

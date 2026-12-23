@@ -439,8 +439,7 @@ impl App {
         }
         if rename {
             changed = true;
-            cairn::fs::watcher::let_go(&first);
-            let renamed = std::fs::rename(&first, &new_path);
+            let renamed = cairn::fs::watcher::rename(&first, &new_path);
             if renamed.is_ok() {
                 self.follow_folders(&[(first.clone(), new_path.clone())]);
             }

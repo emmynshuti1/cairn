@@ -790,8 +790,7 @@ impl Runner {
 
         if is_move && paths::same_volume(src, &target) {
             // Instant rename; never replaces (we resolved conflicts above).
-            super::watcher::let_go(src);
-            match std::fs::rename(src, &target) {
+            match super::watcher::rename(src, &target) {
                 Ok(()) => {
                     self.effects.push(Effect::Moved { from: src.to_path_buf(), to: target.clone() });
                     self.items_done += 1;
@@ -847,8 +846,8 @@ impl Runner {
         }
         if all_ok && self.spec.kind == JobKind::Move {
             // Everything moved out; remove the now-empty source folder.
-            super::watcher::let_go(src);
-            let _ = std::fs::remove_dir(src);
+            let _held = super::watcher::hold(src);
+            let _ = super::watcher::patiently(src, || std::fs::remove_dir(src));
         }
         all_ok
     }
@@ -954,15 +953,16 @@ pub fn measure(path: &Path, cancel: &AtomicBool) -> (u64, u64) {
 pub fn delete_permanently(path: &Path) -> std::io::Result<()> {
     let md = std::fs::symlink_metadata(path)?;
     let long = paths::to_long(path);
-    super::watcher::let_go(path);
+    let _held = super::watcher::hold(path);
     if md.is_dir() {
         match std::fs::remove_dir_all(&long) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                clear_readonly_tree(path);
-                std::fs::remove_dir_all(&long)
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    clear_readonly_tree(path);
+                }
+                super::watcher::patiently(path, || std::fs::remove_dir_all(&long))
             }
-            Err(e) => Err(e),
         }
     } else {
         match std::fs::remove_file(&long) {

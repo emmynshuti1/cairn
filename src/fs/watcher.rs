@@ -3,7 +3,30 @@
 //! changes (e.g. a copy of 1 000 files) causes a handful of refreshes rather
 //! than thousands.
 
-pub use crate::platform::watcher::{let_go, Watcher};
+pub use crate::platform::watcher::{hold, Hold, Watcher};
+
+use std::path::Path;
+
+/// Tries again for half a second when a folder can't be moved or deleted:
+/// reading it, by Cairn itself or a virus scanner, holds it for a moment.
+/// Files that are in use stay so; for these there is no waiting.
+pub fn patiently<T>(path: &Path, mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let folder = cfg!(windows) && path.is_dir();
+    for ms in [60, 150, 300] {
+        match f() {
+            // Access denied, in use, not empty (yet).
+            Err(e) if folder && matches!(e.raw_os_error(), Some(5 | 32 | 145)) && !path.parent().is_some_and(super::blocked::blocks) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+            r => return r,
+        }
+    }
+    f()
+}
+
+/// Moves or renames, with nothing of Cairn's own in the way.
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let _held = hold(from);
+    patiently(from, || std::fs::rename(from, to))
+}
 
 #[cfg(test)]
 mod tests {
@@ -19,13 +42,16 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         let inner = Watcher::new(&deep, || {}).expect("watcher");
         let outer = Watcher::new(&d, || {}).expect("watcher");
-        let_go(&d.join("one"));
+        let held = hold(&d.join("one"));
+        // Somebody reads the folder again meanwhile.
+        let meanwhile = Watcher::new(&deep, || {}).expect("watcher");
+        assert_eq!((inner.has_ended(), outer.has_ended(), meanwhile.has_ended()), (true, false, true));
         std::fs::rename(d.join("one"), d.join("two")).unwrap();
-        assert_eq!((inner.has_ended(), outer.has_ended()), (true, false));
+        drop(held);
         let again = Watcher::new(&d.join("two").join("a"), || {}).expect("watcher");
         crate::fs::recycle::send_to_recycle_bin(&[d.join("two")]).unwrap();
         assert!(!d.join("two").exists());
-        drop((inner, outer, again));
+        drop((inner, outer, meanwhile, again));
         // Nothing of this stays in the Recycle Bin.
         for i in crate::fs::recycle::list_recycled(&d).iter().filter(|i| i.original.starts_with(&d)) {
             crate::fs::recycle::delete_item(i).unwrap();

@@ -46,7 +46,7 @@ pub fn send_to_recycle_bin(items: &[PathBuf]) -> Result<(), String> {
     }
     use windows::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
     use windows::core::PCWSTR;
-    items.iter().for_each(|p| super::watcher::let_go(p));
+    let _held: Vec<_> = items.iter().map(|p| super::watcher::hold(p)).collect();
     if items.is_empty() {
         return Ok(());
     }
@@ -83,7 +83,17 @@ pub fn send_to_recycle_bin(items: &[PathBuf]) -> Result<(), String> {
         fFlags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING,
         ..Default::default()
     };
-    let r = unsafe { SHFileOperationW(&mut op) };
+    let mut r = unsafe { SHFileOperationW(&mut op) };
+    // A folder that is being read at this moment is held: tried again, as
+    // long as nothing has been moved yet.
+    for ms in [80, 200, 400] {
+        let again = r != 0 && !op.fAnyOperationsAborted.as_bool() && items.iter().any(|p| p.is_dir()) && items.iter().all(|p| paths::exists_no_follow(p) && !p.parent().is_some_and(super::blocked::blocks));
+        if !again {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        r = unsafe { SHFileOperationW(&mut op) };
+    }
     if r != 0 {
         return Err(describe_shell_error(r));
     }

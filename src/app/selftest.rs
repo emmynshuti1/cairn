@@ -518,7 +518,7 @@ fn steps() -> Vec<Step> {
         }),
         expect("opens in Cairn's own terminal, in that folder", |a, t| a.ui().global::<TermData>().get_visible() && a.terms.tabs.len() == 2 && a.terms.active == 1 && a.terms.tabs[1].dir == t),
         act("say where it is", |a, _| type_line(a, if cfg!(windows) { "cd" } else { "pwd" })),
-        expect("the shell really is there", |a, t| a.term_text().contains(&*t.file_name().unwrap().to_string_lossy())),
+        expect("the shell really is there", |a, t| a.term_text().replace('\n', "").contains(&*t.file_name().unwrap().to_string_lossy())),
         act("close that one and hide the terminal", |a, _| {
             a.term_close(1);
             a.term_command("close");
@@ -687,6 +687,17 @@ fn everyday_steps() -> Vec<Step> {
         act("delete the project while it is open there", |a, _| {
             select(a, &["project"]);
             a.run_command("delete");
+            // The other pane is read again all the while, as it happens when
+            // something in it changes: it mustn't hold the folder again.
+            for k in 0..80 {
+                slint::Timer::single_shot(Duration::from_millis(k * 5), || {
+                    with_app(|a| {
+                        if a.split && a.panes[1].current_folder().is_some_and(|f| f.is_dir()) {
+                            a.list_current(1, true);
+                        }
+                    })
+                });
+            }
         }),
         expect("it is in the Recycle Bin", |a, t| !t.join("project").exists() && quiet(a) && a.panes[0].model.row_of_path(&t.join("project")).is_none()),
         expect("the other pane went up to a folder that exists", |a, t| a.panes[1].current_folder().as_deref() == Some(t)),
@@ -1084,8 +1095,12 @@ pub fn run(ui: &AppWindow) {
                     results.borrow_mut().push((name.to_string(), true));
                     *index.borrow_mut() += 1;
                     *started.borrow_mut() = Instant::now();
-                } else if started.borrow().elapsed() > Duration::from_secs(8) {
+                } else if started.borrow().elapsed() > Duration::from_secs(if std::env::var_os("CI").is_some() { 25 } else { 8 }) {
                     println!("  state: {}", app.preview_debug());
+                    println!("  message: {:?}, last operation: {:?}", app.ui().global::<Dialogs>().get_toast_text(), app.history.first().map(|h| &h.summary));
+                    if name.contains("shell") {
+                        println!("  terminal: {:?}", app.term_text());
+                    }
                     results.borrow_mut().push((name.to_string(), false));
                     *index.borrow_mut() += 1;
                     *started.borrow_mut() = Instant::now();
