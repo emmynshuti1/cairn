@@ -68,6 +68,7 @@ Reported by the owner: no zoom, too little accessibility, a static feel, drop-do
 | A long line copied from the terminal was broken where it had been wrapped | Every line on screen was taken for a line of its own | It is copied as one line |
 | With a long name without spaces, Properties and *File already exists* were wider than their frame: × and *Save* lay outside the window | A text that wraps still asked for the width of its longest word | It takes the width there is and breaks the word |
 | Tab went to files on the shelf that were out of sight | The shelf only scrolled for the mouse | It comes along |
+| A pane that was read again at the very moment its folder was deleted stayed on the deleted folder | Watching couldn't begin, and that was taken for "nothing has changed" | It counts as lost, and the pane goes up to a folder that exists |
 | Tab brought column heads of the search page into sight sideways, but not upwards | The page was told the place from before | It is told again |
 | "Run" could be pressed without a command, and did nothing | Never switched off | It is grey until there is one |
 | Suggestions in the address bar only took a click or Tab | No arrow keys | Up, Down and Enter choose |

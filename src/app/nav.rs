@@ -428,7 +428,7 @@ impl App {
         }
         self.loader.request(id, path.clone());
         // Watch the folder for changes made by other programs.
-        if self.panes[p].watched.as_ref() != Some(&path) || self.panes[p].watcher.as_ref().is_some_and(|w| w.has_ended()) {
+        if self.panes[p].watched.as_ref() != Some(&path) || self.watch_lost(p) {
             let watch_path = path.clone();
             self.panes[p].watcher = cairn::fs::watcher::Watcher::new(&path, move || {
                 let wp = watch_path.clone();
@@ -454,11 +454,17 @@ impl App {
         }
     }
 
+    /// Whether changes in the pane's folder are no longer noticed. Also when
+    /// watching couldn't even begin, because the folder vanished right then.
+    fn watch_lost(&self, p: usize) -> bool {
+        self.panes[p].watcher.as_ref().is_none_or(|w| w.has_ended())
+    }
+
     /// After an operation: watches folders again that had to be let go, and
     /// goes up from folders that are gone.
     pub fn watch_again(&mut self) {
         for p in 0..3 {
-            if (p == 1 && !self.split) || !self.panes[p].watcher.as_ref().is_some_and(|w| w.has_ended()) {
+            if (p == 1 && !self.split) || !self.watch_lost(p) {
                 continue;
             }
             let Some(here) = self.panes[p].tab().folder().map(Path::to_path_buf) else { continue };

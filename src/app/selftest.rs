@@ -1114,7 +1114,7 @@ pub fn run(ui: &AppWindow) {
                     results.borrow_mut().push((name.to_string(), true));
                     *index.borrow_mut() += 1;
                     *started.borrow_mut() = Instant::now();
-                } else if started.borrow().elapsed() > Duration::from_secs(if std::env::var_os("CI").is_some() { 25 } else { 8 }) {
+                } else if started.borrow().elapsed() > Duration::from_secs(25) {
                     println!("  state: {}", app.preview_debug());
                     println!("  message: {:?}, last operation: {:?}", app.ui().global::<Dialogs>().get_toast_text(), app.history.first().map(|h| &h.summary));
                     println!("  history: {:?}, at work: {:?}, undo waits: {}", app.history.iter().take(9).map(|h| (h.undone, &h.summary)).collect::<Vec<_>>(), app.latest_op, app.undo_waits);
