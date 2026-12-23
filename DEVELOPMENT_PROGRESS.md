@@ -63,6 +63,11 @@ Reported by the owner: no zoom, too little accessibility, a static feel, drop-do
 | The wide preview pushed the folder 54 pixels out of a 1280 pixel window | It insisted on 760 pixels | It takes the room there is, and the panes only scroll where that is little |
 | In the smallest window, going back through Duplicates with Tab led out of sight | The list and the page around it both scrolled, together too far | The list goes first, the page by where things are then |
 | With previews turned off, the preview still offered to open the file, and nothing happened | The button only looked at what the preview showed | It is gone then |
+| A folder that was open in the other pane sometimes couldn't be deleted, renamed or moved: "access denied" | If the other pane was read again meanwhile, Cairn watched the folder anew and held it (found by GitHub's slower machines, then forced in the self-test) | Nothing in it is watched until the operation is over, and a folder that is held for a moment is tried again |
+| Ctrl+Z twice at once could fail with "Can't undo" | The second undo began before the first had ended | They run one after the other |
+| A long line copied from the terminal was broken where it had been wrapped | Every line on screen was taken for a line of its own | It is copied as one line |
+| With a long name without spaces, Properties and *File already exists* were wider than their frame: × and *Save* lay outside the window | A text that wraps still asked for the width of its longest word | It takes the width there is and breaks the word |
+| Tab went to files on the shelf that were out of sight | The shelf only scrolled for the mouse | It comes along |
 | Tab brought column heads of the search page into sight sideways, but not upwards | The page was told the place from before | It is told again |
 | "Run" could be pressed without a command, and did nothing | Never switched off | It is grey until there is one |
 | Suggestions in the address bar only took a click or Tab | No arrow keys | Up, Down and Enter choose |
@@ -74,7 +79,7 @@ Reported by the owner: no zoom, too little accessibility, a static feel, drop-do
 - Every button can be reached with Tab; F6 goes from part to part.
 - An opening, a picture of the hour on *Home* with the files used last, and movement that shows where things come from. All of it stops with one switch, or with the system's.
 
-**Checks:** `--walk` operates every control on 67 screens with real clicks and keys, and Escape has to lead out of whatever a click opened. `CAIRN_WALK_CUTS` looks for anything out of reach at many window sizes. A monkey clicks and types at random in a closed Linux box.
+**Checks:** `--walk` operates every control on 71 screens with real clicks and keys, and Escape has to lead out of whatever a click opened. `CAIRN_WALK_CUTS` looks for anything out of reach at many window sizes. A monkey clicks and types at random in a closed Linux box.
 
 ## Version 0.5.0 (2026-12-20)
 
@@ -256,7 +261,7 @@ Everything reported after v0.1.0 was investigated, fixed and re-verified:
 | v0.4 page review | SmartArt text too high, subtitles of old slides with bullets, hyphens for minus signs | Space after the last paragraph ignored; derived text styles; real minus signs |
 
 ## Testing results
-See `docs/TESTING_REPORT.md`. Latest (v0.5.0): engine 176/176 on Windows (+2 opt-in), controller 18/18, installer 3/3, end-to-end self-test 153/153 on Windows and on Linux (Ubuntu 24.04). Every version is also tested on GitHub's Windows, Linux and Apple-silicon machines.
+See `docs/TESTING_REPORT.md`. Latest (v0.6.0): engine 178/178 on Windows (+2 opt-in), controller 23/23, installer 3/3, end-to-end self-test 180/180 on Windows and 173/173 on Linux (Ubuntu 24.04; seven checks are about Windows). Every version is also tested on GitHub's Windows, Linux and Apple-silicon machines.
 
 ## Architectural decisions
 1. **Rust + Slint + windows crate + SQLite**, no async runtime; long-lived worker threads with channels; results return to the UI thread with `invoke_from_event_loop` and a thread-local controller (`with_app`/`post`).

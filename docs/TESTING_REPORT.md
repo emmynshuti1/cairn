@@ -7,13 +7,13 @@ _Machine: Windows 11 Enterprise (build 26300), 8 logical CPUs, 16 GB RAM, NVMe S
 | Suite | Command | Result |
 | --- | --- | --- |
 | Engine unit tests (Windows) | `cargo test -j 2 --lib` | **178 passed**, 0 failed, 2 ignored (clipboard with files; copies through Office) |
-| UI-controller unit tests | `cargo test -j 2 --bin cairn` | **22 passed**, 0 failed |
+| UI-controller unit tests | `cargo test -j 2 --bin cairn` | **23 passed**, 0 failed |
 | Installer unit tests | `cargo test -p cairn-setup` | **3 passed** |
-| End-to-end self-test (Windows, debug and release) | `cairn --self-test` | **175 / 175** |
-| Every control (Windows, debug) | `cairn --walk` | **716 controls on 52 screens, 0 remarks** |
-| End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from the Linux package | **168 / 168** (seven checks are about Windows), three times in a row; `install.sh` and `--remove` tried in a temporary home folder |
+| End-to-end self-test (Windows, debug and release) | `cairn --self-test` | **180 / 180** |
+| Every control (Windows, debug) | `cairn --walk` | **1,479 controls on 71 screens.** Two remarks are left, both misses of the test itself: it clicked where a control was half scrolled out of sight |
+| End-to-end self-test (Linux, Ubuntu 24.04 in WSL, X11) | release build from the Linux package | **173 / 173** (seven checks are about Windows), three times in a row; `install.sh` and `--remove` tried in a temporary home folder |
 | Windows, Linux and macOS (Apple silicon) | `.github/workflows/build.yml` on GitHub's machines | see the [workflow runs](https://github.com/emmynshuti1/cairn/actions) for this version |
-| Full self-test of the installed program in the real Documents folder, after Cairn was allowed there | `CAIRN_TEST_DIR=<Documents> cairn --self-test` | **175 / 175** |
+| Full self-test of the installed program in the real Documents folder, after Cairn was allowed there | `CAIRN_TEST_DIR=<Documents> cairn --self-test` | **180 / 180** |
 | Folder that Windows Security really protects | `CAIRN_BLOCKED_DIR=<folder in Documents> cairn --self-test` | **6 / 6**: creating, renaming, deleting and copying are explained, nothing in the folder changes |
 | Installer | uninstall of the previous version and install of v0.6.0 | on the owner's PC |
 
@@ -21,12 +21,12 @@ _Machine: Windows 11 Enterprise (build 26300), 8 logical CPUs, 16 GB RAM, NVMe S
 
 | What | How |
 | --- | --- |
-| Every control | `cairn --walk` (a build with the `walk` feature) opens 52 screens, clicks every button, switch, tick box and slider, chooses every value of every drop-down (the first nine of long lists), types into every field, and compares the screen before and after. 716 controls. Lists are refreshed in the middle of every click, as happens while files are copied: no click may get lost. The first full run had 84 remarks |
+| Every control | `cairn --walk` (a build with the `walk` feature) opens 71 screens, clicks every button, switch, tick box and slider, chooses every value of every drop-down (the first nine of long lists), types into every field, and compares the screen before and after. 1,479 controls. After each click Escape has to close whatever is open. Lists are refreshed in the middle of every click, as happens while files are copied: no click may get lost. The first full run had 84 remarks |
 | Search index | Unit test: interrupted after every folder, it ends like one built anew. On the owner's real index (2.3 million items, a journal that no longer reached back): closed on purpose after 40 s, it went on from there, ended after 6.5 minutes, then 0.1 s of processor time in 20 s; its log fell from 178 MB to 0 |
 | Menus | The self-test opens 27 menus: none is empty, every entry has an icon. A unit test asks the same of every command. *Open terminal here* has to start a shell inside Cairn in the right folder |
 | Keyboard | The same check presses Tab until it is round: every control has to be reached, has to have a name, and has to be in sight. In a window, Tab has to stay in it |
 | Zoom | Self-test: one step, the largest step for the screen, and back; pictures at 150, 200 and 250 %; the real window with a real mouse wheel and Ctrl+0 |
-| Nothing out of reach | `CAIRN_WALK_CUTS=1 cairn --walk` opens 67 screens at many window sizes, among them those a laptop window has at 150 and 200 % zoom, the least size, tall and flat, and again with the largest, bold text and large buttons. It turns the wheel over everything that scrolls and reports each control and text of which an edge never came into view, and each place where Tab leads out of sight. No remarks are left in either round. The screens changed last were repeated on their own |
+| Nothing out of reach | `CAIRN_WALK_CUTS=1 cairn --walk` opens 71 screens at many window sizes, among them those a laptop window has at 150 and 200 % zoom, the least size, tall and flat, and again with the largest, bold text and large buttons. It turns the wheel over everything that scrolls and reports each control and text of which an edge never came into view, and each place where Tab leads out of sight. No remarks are left in either round. The screens changed last were repeated on their own |
 | Chance | A "monkey" clicks, types, scrolls, zooms and drags at random on Linux, in a box without access to the computer's files; at random moments Escape has to close whatever is open. It found four ways in which a window or menu didn't hear the keyboard. After the fixes: five runs, 17,994 steps, no crash, no remark |
 | Small windows | Pictures of 24 screens at 520×340, the least size |
 | Movement | The opening filmed in the real window. Idle afterwards: 0 ms of processor time per second |

@@ -600,7 +600,7 @@ component NoteStrip inherits Rectangle {
     accessible-role: button;
     accessible-label: "Note: " + root.text;
     accessible-action-default => { Bridge.command("folder-note"); }
-    TabStop { name: "Edit the note"; radius: 0px; pressed => { Bridge.command("folder-note"); } }
+    TabStop { name: "Note: " + root.text; radius: 0px; pressed => { Bridge.command("folder-note"); } }
     TipArea { tip: "Edit the note"; mouse-cursor: pointer; clicked => { Bridge.command("folder-note"); } }
     strip := HorizontalLayout {
         padding: 7px;
