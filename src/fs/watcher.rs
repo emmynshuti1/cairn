@@ -45,8 +45,10 @@ mod tests {
         let held = hold(&d.join("one"));
         // Somebody reads the folder again meanwhile.
         let meanwhile = Watcher::new(&deep, || {}).expect("watcher");
-        assert_eq!((inner.has_ended(), outer.has_ended(), meanwhile.has_ended()), (true, false, true));
+        // Only on Windows does watching hold a folder.
+        assert_eq!((inner.has_ended(), outer.has_ended(), meanwhile.has_ended()), (cfg!(windows), false, cfg!(windows)));
         std::fs::rename(d.join("one"), d.join("two")).unwrap();
+        assert_eq!((inner.has_ended(), outer.has_ended(), meanwhile.has_ended()), (true, false, true));
         drop(held);
         let again = Watcher::new(&d.join("two").join("a"), || {}).expect("watcher");
         crate::fs::recycle::send_to_recycle_bin(&[d.join("two")]).unwrap();

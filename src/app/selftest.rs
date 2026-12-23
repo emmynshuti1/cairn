@@ -32,6 +32,13 @@ fn expect(name: &'static str, f: impl Fn(&mut App, &Path) -> bool + 'static) -> 
     Step::Expect(name, Box::new(f))
 }
 
+/// How many operations in the test folder were undone; the history may have
+/// some from earlier runs.
+fn undone_in(a: &App, t: &Path) -> usize {
+    let name = t.file_name().unwrap().to_string_lossy().into_owned();
+    a.history.iter().filter(|h| h.undone && format!("{:?}", h.effects).contains(&name)).count()
+}
+
 fn select(app: &mut App, names: &[&str]) {
     let model = app.panes[0].model.clone();
     model.select_none();
@@ -231,7 +238,7 @@ fn steps() -> Vec<Step> {
             a.run_command("delete");
             a.run_command("undo");
         }),
-        expect("the delete itself was undone", |a, t| !a.undo_waits && a.undoing == 0 && a.latest_op.is_none() && t.join("one.txt").exists() && t.join("Alpha").join("two (2).txt").exists() && a.history.iter().filter(|h| h.undone).count() == 4),
+        expect("the delete itself was undone", |a, t| !a.undo_waits && a.undoing == 0 && a.latest_op.is_none() && t.join("one.txt").exists() && t.join("Alpha").join("two (2).txt").exists() && undone_in(a, t) == 4),
         act("rename it twice", |a, t| {
             std::fs::write(t.join("first.txt"), "x").unwrap();
             std::fs::rename(t.join("first.txt"), t.join("second.txt")).unwrap();
