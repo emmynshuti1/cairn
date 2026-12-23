@@ -160,8 +160,20 @@ component ShelfBar inherits Rectangle {
         Rectangle {
             horizontal-stretch: 1;
             clip: true;
-            Strip {
+            shelf-strip := Strip {
                 content-width: chips.preferred-width;
+                // Comes along when Tab goes from file to file.
+                property <int> rounds: FocusRequest.focus-rounds;
+                changed rounds => {
+                    if FocusRequest.focus-name == "Take off the shelf" && Layers.top == 0 {
+                        // Where the button is in the visible part, and where it is to be:
+                        // with its name before it, if there is room for that.
+                        let at = FocusRequest.at-x - self.absolute-position.x;
+                        if at < 0px || at + 26px > self.width {
+                            self.content-x = clamp(self.content-x + min(self.width - 28px, 190px) - at, min(0px, self.width - self.content-width), 0px);
+                        }
+                    }
+                }
                 chips := HorizontalLayout {
                     spacing: 6px;
                     for i[n] in OpsData.shelf: Rectangle {
