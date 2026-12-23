@@ -238,7 +238,7 @@ export component SearchView inherits Rectangle {
                         Text {
                             text: "Results appear as they are found. Words must all appear in the name (in any order). You can also type filters directly:";
                             color: Theme.text-muted;
-                            wrap: word-wrap;
+                            wrap: word-wrap; min-width: 0px;
                         }
                         SectionTitle { text: "EXAMPLES"; }
                         Text { text: "invoice ext:pdf            PDFs with \"invoice\" in the name"; color: Theme.text-muted; font-family: Theme.mono-family; font-size: 12px; overflow: elide; }

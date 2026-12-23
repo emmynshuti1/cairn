@@ -607,7 +607,7 @@ component NoteStrip inherits Rectangle {
         padding-left: 14px;
         spacing: 9px;
         Glyph { source: Icons.documents; width: 14px; height: 14px; y: 1px; tint: Theme.warning; }
-        Text { text: root.text; color: Theme.text; font-size: Theme.font-small + 0.5px; wrap: word-wrap; max-height: 64px; overflow: elide; horizontal-stretch: 1; }
+        Text { text: root.text; color: Theme.text; font-size: Theme.font-small + 0.5px; wrap: word-wrap; min-width: 0px; max-height: 64px; overflow: elide; horizontal-stretch: 1; }
     }
 }
 

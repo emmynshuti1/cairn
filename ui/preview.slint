@@ -655,8 +655,8 @@ export component PreviewPane inherits Rectangle {
                 padding: 12px;
                 spacing: 5px;
                 alignment: start;
-                Text { text: PreviewData.title; color: Theme.text; font-weight: 600; wrap: word-wrap; }
-                Text { text: PreviewData.subtitle; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
+                Text { text: PreviewData.title; color: Theme.text; font-weight: 600; wrap: word-wrap; min-width: 0px; }
+                Text { text: PreviewData.subtitle; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; min-width: 0px; }
                 if !PreviewData.loading && PreviewData.kind != 7 && PreviewData.exact-state > 0 && PreviewData.exact-state != 2: HorizontalLayout {
                     alignment: start;
                     TextButton { over: root.large; text: PreviewData.exact-state == 1 ? "Show exact layout" : "Back to quick view"; clicked => { root.facts = false; Bridge.preview-exact(); } }
@@ -664,7 +664,7 @@ export component PreviewPane inherits Rectangle {
                 for m in PreviewData.meta: HorizontalLayout {
                     spacing: 10px;
                     Text { text: m.key; color: Theme.text-faint; font-size: Theme.font-small; width: 92px; overflow: elide; vertical-alignment: top; }
-                    Text { text: m.value; color: Theme.text; font-size: Theme.font-small; wrap: word-wrap; horizontal-stretch: 1; }
+                    Text { text: m.value; color: Theme.text; font-size: Theme.font-small; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
                 }
             }
         }
@@ -744,7 +744,7 @@ export component PreviewPane inherits Rectangle {
                         text: PreviewData.message;
                         color: Theme.text-muted;
                         horizontal-alignment: center;
-                        wrap: word-wrap;
+                        wrap: word-wrap; min-width: 0px;
                     }
                     if PreviewData.kind == 7 && PreviewData.exact-state > 0: HorizontalLayout {
                         alignment: center;
@@ -822,7 +822,7 @@ export component PreviewPane inherits Rectangle {
                 text: PreviewData.notice;
                 color: Theme.warning;
                 font-size: Theme.font-small;
-                wrap: word-wrap;
+                wrap: word-wrap; min-width: 0px;
             }
             // Metadata (first rows; the rest on request)
             if PreviewData.meta.length > 0 && !root.low: HLine { }

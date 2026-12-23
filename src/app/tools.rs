@@ -1159,7 +1159,7 @@ fn open_scene(app: &mut App, screen: &str) {
             app.pick(super::picker::Ask::new(super::picker::Want::Files, "Open", "Open").types(&[("All files", &[]), ("Pictures", &["png", "jpg"])]), |_, _| {});
         }
         "saver" => app.pick(super::picker::Ask::new(super::picker::Want::Save, "Save as", "Save").types(&[("Text document", &["txt"]), ("Markdown", &["md"])]).dir(Some(samples.clone())).name("notes.txt"), |_, _| {}),
-        "place-menu" | "drive-menu" | "folder-menu" | "file-menu" | "tag-menu" | "head-menu" | "more-menu" | "ask-delete" | "ask-name" | "ask-exists" | "ask-password" | "tag-names" | "runner" | "find" | "newfile" | "props" | "quick" | "tidy" | "pack" | "note" | "tags" | "columns" | "grouped" | "deep" | "shelf" | "view-menu" | "sort-menu" | "new-menu" => app.navigate_to(p, Location::Folder(samples.clone())),
+        "place-menu" | "drive-menu" | "folder-menu" | "file-menu" | "tag-menu" | "head-menu" | "more-menu" | "ask-delete" | "ask-delete-long" | "ask-exists-long" | "props-long" | "ask-name" | "ask-exists" | "ask-password" | "tag-names" | "runner" | "find" | "newfile" | "props" | "quick" | "tidy" | "pack" | "note" | "tags" | "columns" | "grouped" | "deep" | "shelf" | "view-menu" | "sort-menu" | "new-menu" => app.navigate_to(p, Location::Folder(samples.clone())),
         "compare" => {
             app.navigate_to(p, Location::Folder(project.join("src")));
             app.toggle_split();
@@ -1279,6 +1279,8 @@ fn open_scene(app: &mut App, screen: &str) {
     }
 }
 
+const LONG_WORD: &str = "ThisNameHasNoSpacesAtAllAndGoesOnForAVeryLongTimeSoThatNothingCanBeWrappedAnywhereInTheMiddleOfIt.log";
+
 /// The second step some screens need once the folder has loaded.
 fn finish_scene(app: &mut App, screen: &str) {
     match screen {
@@ -1334,10 +1336,18 @@ fn finish_scene(app: &mut App, screen: &str) {
             app.run_command("delete-permanent");
         }
         "ask-name" => app.ask_input(super::InputPurpose::NewFolder(samples_dir()), "New folder", "Name", "New folder", "Create", -1),
-        "ask-exists" => {
+        // A name that can't be broken into lines.
+        "ask-delete-long" => app.ask_confirm(super::ConfirmAction::RecycleOrDelete { paths: vec![], permanent: true }, "Delete permanently?", &format!("Delete \"{LONG_WORD}\" permanently?"), "This cannot be undone.", "Delete permanently", true),
+        "props-long" => {
+            app.pane().model.select_row(3, false, false);
+            app.show_properties();
+            let ui = app.ui();
+            ui.global::<PropsData>().set_title(format!("Properties of {LONG_WORD}").into());
+        }
+        "ask-exists" | "ask-exists-long" => {
             let ui = app.ui();
             let d = ui.global::<Dialogs>();
-            d.set_conflict_name("report.docx".into());
+            d.set_conflict_name(if screen == "ask-exists" { "report.docx" } else { LONG_WORD }.into());
             d.set_conflict_source("39.2 KB\nModified 12 Dec 2026, 14:20\nD:\\Backup\\report.docx".into());
             d.set_conflict_target("38.7 KB\nModified 9 Dec 2026, 09:05\nC:\\Work\\report.docx".into());
             d.set_conflict_remaining("3 waiting".into());

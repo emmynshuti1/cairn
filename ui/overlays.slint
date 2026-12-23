@@ -151,7 +151,7 @@ export component PropertiesWindow inherits Rectangle {
                             Glyph { source: Icons.shield; width: 18px; height: 18px; tint: Theme.warning; y: (parent.height - self.height) / 2; }
                             VerticalLayout {
                                 alignment: center;
-                                Text { text: "This file came from the internet, so some programs open it with restrictions."; color: Theme.text; wrap: word-wrap; font-size: Theme.font-small + 0.5px; }
+                                Text { text: "This file came from the internet, so some programs open it with restrictions."; color: Theme.text; wrap: word-wrap; min-width: 0px; font-size: Theme.font-small + 0.5px; }
                                 if PropsData.origin != "": Text { text: PropsData.origin; color: Theme.text-faint; font-size: Theme.font-small; overflow: elide; }
                             }
                             TextButton { over: true; text: "Unblock"; y: (parent.height - self.height) / 2; clicked => { PropsData.action("unblock"); } }
@@ -232,7 +232,7 @@ export component PropertiesWindow inherits Rectangle {
             // ---- Security
             if parent.page == 3: VerticalLayout {
                 spacing: 8px;
-                Text { text: "Who may do what with this item. Windows Properties can change it."; visible: !PropsData.has-mode; height: PropsData.has-mode ? 0px : self.preferred-height; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
+                Text { text: "Who may do what with this item. Windows Properties can change it."; visible: !PropsData.has-mode; height: PropsData.has-mode ? 0px : self.preferred-height; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; min-width: 0px; }
                 Scroller {
                     content-width: self.visible-width;
                     content-height: sec.preferred-height;
@@ -249,7 +249,7 @@ export component PropertiesWindow inherits Rectangle {
             if parent.page == 4: VerticalLayout {
                 spacing: 10px;
                 alignment: start;
-                Text { text: "Checksums are fingerprints of the content. Compare them with the ones on a download page to be sure that a file arrived unchanged."; color: Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+                Text { text: "Checksums are fingerprints of the content. Compare them with the ones on a download page to be sure that a file arrived unchanged."; color: Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; min-width: 0px; }
                 if PropsData.checksums.length == 0 && PropsData.checksum-progress < 0: HorizontalLayout { alignment: start; TextButton { over: true; text: "Calculate"; primary: true; clicked => { PropsData.action("checksums"); } } }
                 if PropsData.checksum-progress >= 0: ProgressBar { value: PropsData.checksum-progress; }
                 for r in PropsData.checksums: InfoRow { info: r; key-width: 80px; copy: true; }
@@ -263,20 +263,20 @@ export component PropertiesWindow inherits Rectangle {
                 if PropsData.match-state > 0: HorizontalLayout {
                     spacing: 8px;
                     Glyph { source: PropsData.match-state == 1 ? Icons.check : Icons.warning; tint: PropsData.match-state == 1 ? Theme.success : Theme.danger; }
-                    Text { text: PropsData.match-state == 1 ? "It matches: the file is exactly the expected one." : "It doesn't match any of these. The file is different, or the checksum is of another kind."; color: PropsData.match-state == 1 ? Theme.success : Theme.danger; wrap: word-wrap; }
+                    Text { text: PropsData.match-state == 1 ? "It matches: the file is exactly the expected one." : "It doesn't match any of these. The file is different, or the checksum is of another kind."; color: PropsData.match-state == 1 ? Theme.success : Theme.danger; wrap: word-wrap; min-width: 0px; }
                 }
             }
             // ---- In use
             if parent.page == 5: VerticalLayout {
                 spacing: 10px;
                 alignment: start;
-                Text { text: "Programs that have this open can keep it from being renamed, moved or deleted."; color: Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+                Text { text: "Programs that have this open can keep it from being renamed, moved or deleted."; color: Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; min-width: 0px; }
                 HorizontalLayout { alignment: start; TextButton { over: true; text: PropsData.users-note == "" && PropsData.users.length == 0 ? "Find out" : "Look again"; primary: PropsData.users.length == 0; clicked => { PropsData.action("users"); } } }
                 if PropsData.users-note != "": Text { text: PropsData.users-note; color: Theme.text; }
                 for r in PropsData.users: InfoRow { info: r; key-width: 240px; }
             }
         }
-        if PropsData.error != "": Text { text: PropsData.error; color: Theme.danger; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+        if PropsData.error != "": Text { text: PropsData.error; color: Theme.danger; font-size: Theme.font-small + 0.5px; wrap: word-wrap; min-width: 0px; }
         HorizontalLayout {
             spacing: 8px;
             if !PropsData.many: TextButton { over: true; text: "System properties…"; clicked => { PropsData.action("native"); } }
@@ -411,7 +411,7 @@ export component PickerWindow inherits Rectangle {
                 color: PickerData.error != "" ? Theme.danger : Theme.text-muted;
                 font-size: Theme.font-small + 0.5px;
                 vertical-alignment: center;
-                wrap: word-wrap;
+                wrap: word-wrap; min-width: 0px;
                 horizontal-stretch: 1;
             }
             TextButton { over: true; text: "Cancel"; clicked => { PickerData.action("cancel"); } }
@@ -524,7 +524,7 @@ export component NewFileWindow inherits Rectangle {
             text: NewFileData.error != "" ? NewFileData.error : "Creates \"" + NewFileData.result + "\" in " + NewFileData.folder;
             color: NewFileData.error != "" ? Theme.danger : Theme.text-muted;
             font-size: Theme.font-small + 0.5px;
-            wrap: word-wrap;
+            wrap: word-wrap; min-width: 0px;
         }
         HorizontalLayout {
             alignment: end;
@@ -580,9 +580,9 @@ export component PackWindow inherits Rectangle {
                 placeholder: "Leave empty for no protection";
                 escape => { Overlays.pack-result(false); }
             }
-            if Overlays.pack-password != "": Text { text: "Keep it somewhere safe: without the password nobody can open the files, Cairn included." + (Overlays.pack-format == 0 ? " In a ZIP the file names stay readable." : ""); color: Theme.warning; font-size: Theme.font-small; wrap: word-wrap; }
+            if Overlays.pack-password != "": Text { text: "Keep it somewhere safe: without the password nobody can open the files, Cairn included." + (Overlays.pack-format == 0 ? " In a ZIP the file names stay readable." : ""); color: Theme.warning; font-size: Theme.font-small; wrap: word-wrap; min-width: 0px; }
         }
-        Text { text: Overlays.pack-error != "" ? Overlays.pack-error : "Creates \"" + Overlays.pack-target + "\" next to the originals"; color: Overlays.pack-error != "" ? Theme.danger : Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; }
+        Text { text: Overlays.pack-error != "" ? Overlays.pack-error : "Creates \"" + Overlays.pack-target + "\" next to the originals"; color: Overlays.pack-error != "" ? Theme.danger : Theme.text-muted; font-size: Theme.font-small + 0.5px; wrap: word-wrap; min-width: 0px; }
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
@@ -601,7 +601,7 @@ export component PasswordWindow inherits Rectangle {
         has-icon: true;
         icon: Icons.shield;
         close => { Overlays.password-result(false, ""); }
-        Text { text: "\"" + Overlays.password-name + "\" is protected. Cairn keeps the password only until you close it."; color: Theme.text; wrap: word-wrap; }
+        Text { text: "\"" + Overlays.password-name + "\" is protected. Cairn keeps the password only until you close it."; color: Theme.text; wrap: word-wrap; min-width: 0px; }
         pw := Field { over: true;
             password: true;
             placeholder: "Password";
@@ -667,7 +667,7 @@ export component TidyWindow inherits Rectangle {
                 }
             }
         }
-        Text { text: TidyData.summary + (TidyData.count > 0 ? " You can undo this." : ""); color: Theme.text-muted; wrap: word-wrap; }
+        Text { text: TidyData.summary + (TidyData.count > 0 ? " You can undo this." : ""); color: Theme.text-muted; wrap: word-wrap; min-width: 0px; }
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
@@ -775,7 +775,7 @@ export component SmallWindows inherits Rectangle {
             has-icon: true;
             icon: Icons.info;
             close => { Overlays.escape(); }
-            Text { text: Overlays.locks-note; color: Theme.text; wrap: word-wrap; }
+            Text { text: Overlays.locks-note; color: Theme.text; wrap: word-wrap; min-width: 0px; }
             for r in Overlays.locks: HorizontalLayout {
                 spacing: 10px;
                 height: 34px * Theme.grow;
@@ -799,7 +799,7 @@ export component SmallWindows inherits Rectangle {
             note := TextEdit {
                 // What was typed isn't lost: "Cancel" is there for that.
                 escaped => { Overlays.note-result(note.text != Overlays.note-text, note.text); }
-                name: "Note"; text: Overlays.note-text; vertical-stretch: 1; wrap: word-wrap; init => { FocusRequest.claimed = FocusRequest.list-token; self.focus(); }
+                name: "Note"; text: Overlays.note-text; vertical-stretch: 1; wrap: word-wrap; min-width: 0px; init => { FocusRequest.claimed = FocusRequest.list-token; self.focus(); }
                 property <bool> front: Layers.overlay-front;
                 changed front => { if self.front { FocusRequest.claimed = FocusRequest.list-token; self.focus(); } } }
             HorizontalLayout {

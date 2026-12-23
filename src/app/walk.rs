@@ -46,12 +46,14 @@ fn many(t: &Path) -> PathBuf {
     dir
 }
 
+const ONE_WORD: &str = "ThisNameHasNoSpacesAtAllAndGoesOnForAVeryLongTimeSoThatNothingCanBeWrappedAnywhereInTheMiddleOfIt.log";
+
 /// A deep folder with very long names in it.
 fn long_place(t: &Path) -> PathBuf {
     let dir = t.join("A folder with quite a long name").join("and another one inside it").join("with a third").join("the last one");
     if !dir.exists() {
         let _ = std::fs::create_dir_all(dir.join("Zusammenfassungen der Besprechungen vom vergangenen Jahr"));
-        for n in ["Minutes of the meeting about the plans for the new office building in the north of the city, final version (2) corrected.txt", "ThisNameHasNoSpacesAtAllAndGoesOnForAVeryLongTimeSoThatNothingCanBeWrappedAnywhereInTheMiddleOfIt.log", "日本語のとても長いファイル名のテスト用ドキュメント.md", "a.txt"] {
+        for n in ["Minutes of the meeting about the plans for the new office building in the north of the city, final version (2) corrected.txt", ONE_WORD, "日本語のとても長いファイル名のテスト用ドキュメント.md", "a.txt"] {
             let _ = std::fs::write(dir.join(n), "x");
         }
     }
@@ -204,11 +206,46 @@ fn scenes() -> Vec<Scene> {
             WIDE,
             |a, t| a.navigate_to(0, Location::Folder(long_place(t))),
             |a, _| {
-                a.panes[0].model.select_row(1, false, false);
-                a.update_status(0);
+                select(a, ONE_WORD);
                 a.ui().global::<LayoutData>().set_preview_visible(true);
                 a.show_properties();
             },
+        ),
+        // Names that can't be broken into lines, in every window with a name.
+        (
+            "a long word in a question",
+            WIDE,
+            |a, t| a.navigate_to(0, Location::Folder(long_place(t))),
+            |a, _| {
+                select(a, ONE_WORD);
+                a.run_command("delete-permanent");
+            },
+        ),
+        (
+            "a long word that exists already",
+            WIDE,
+            |a, t| a.navigate_to(0, Location::Folder(long_place(t))),
+            |a, _| {
+                let ui = a.ui();
+                let d = ui.global::<Dialogs>();
+                d.set_conflict_name(ONE_WORD.into());
+                d.set_conflict_source("39 KB\nModified today".into());
+                d.set_conflict_target("38 KB\nModified yesterday".into());
+                d.set_conflict_visible(true);
+                a.window_opened();
+            },
+        ),
+        (
+            "a long word with a password",
+            WIDE,
+            |a, t| a.navigate_to(0, Location::Folder(long_place(t))),
+            |a, t| a.ask_archive_password(t.join(ONE_WORD), false, |_| {}),
+        ),
+        (
+            "a long word in a message",
+            WIDE,
+            |a, t| a.navigate_to(0, Location::Folder(long_place(t))),
+            |a, _| a.error(format!("Couldn't open \"{ONE_WORD}\".")),
         ),
         (
             "long names in two panes",
@@ -583,6 +620,10 @@ async fn scene(ui: &AppWindow, name: &str, size: (f32, f32), open: (Step, Step),
         let scrolls = ["Sort by ", "Choices for "].iter().any(|s| label.starts_with(s)) || matches!(role_of(&e), Some(AccessibleRole::Tab | AccessibleRole::ListItem));
         if !scrolls && p.x < -1.0 || !scrolls && p.x + s.width > size.0 + 1.0 {
             found.push(format!("{what} stands outside the window ({:.0} to {:.0}; the panes moved by {:.0})", p.x, p.x + s.width, ui.global::<LayoutData>().get_strip_x()));
+        }
+        // A window's own buttons don't scroll: they have to be in the window.
+        if ["Close", "Cancel", "Save", "OK"].contains(&label.as_str()) && (p.y < 0.0 || p.y + s.height > size.1) {
+            found.push(format!("{what} stands above or below the window ({:.0} to {:.0})", p.y, p.y + s.height));
         }
     }
     let mut seen: HashSet<(String, String)> = HashSet::new();

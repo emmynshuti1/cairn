@@ -523,12 +523,12 @@ export component ToggleRow inherits Rectangle {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
-            Text { text: root.title; color: Theme.text; font-size: Theme.font-body; wrap: word-wrap; }
+            Text { text: root.title; color: Theme.text; font-size: Theme.font-body; wrap: word-wrap; min-width: 0px; }
             if root.description != "": Text {
                 text: root.description;
                 color: Theme.text-muted;
                 font-size: Theme.font-small;
-                wrap: word-wrap;
+                wrap: word-wrap; min-width: 0px;
             }
         }
         Rectangle {
@@ -582,13 +582,13 @@ export component EmptyState inherits VerticalLayout {
         font-size: Theme.font-title;
         font-weight: 600;
         horizontal-alignment: center;
-        wrap: word-wrap;
+        wrap: word-wrap; min-width: 0px;
     }
     if root.message != "": Text {
         text: root.message;
         color: Theme.text-muted;
         font-size: Theme.font-body;
         horizontal-alignment: center;
-        wrap: word-wrap;
+        wrap: word-wrap; min-width: 0px;
     }
 }

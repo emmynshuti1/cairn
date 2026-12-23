@@ -380,7 +380,7 @@ export component Slider inherits Rectangle {
 export component TextEdit inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <bool> read-only;
-    in property <TextWrap> wrap: word-wrap;
+    in property <TextWrap> wrap: word-wrap; min-width: 0px;
     in property <length> font-size: Theme.font-body;
     in property <string> font-family: "";
     in property <color> text-color: Theme.text;

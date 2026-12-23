@@ -637,7 +637,7 @@ component GridTile inherits Rectangle {
                 color: root.item.dimmed ? Theme.text-muted : root.item.git == 2 || root.item.git == 7 ? Theme.warning : root.item.git == 3 ? Theme.success : Theme.text;
                 font-size: Theme.font-small + 0.5px;
                 horizontal-alignment: center;
-                wrap: word-wrap;
+                wrap: word-wrap; min-width: 0px;
                 overflow: elide;
                 max-height: 50px * Theme.grow;
             }

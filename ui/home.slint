@@ -226,7 +226,7 @@ component WorkspacesSection inherits VerticalLayout {
                 Text {
                     text: "Save your open tabs as a workspace from the command palette (Ctrl+Shift+P → Save workspace).";
                     color: Theme.text-muted;
-                    wrap: word-wrap;
+                    wrap: word-wrap; min-width: 0px;
                 }
             }
             for w in HomeData.workspaces: Rectangle {
@@ -420,7 +420,7 @@ export component HomeView inherits Rectangle {
                     horizontal-stretch: 1;
                     min-width: 0px;
                     Text { text: HomeData.greeting; color: Theme.text; font-size: Theme.font-heading; font-weight: 600; overflow: elide; }
-                    Text { text: "Pick up where you left off, or jump to a place."; color: Theme.text-muted; wrap: word-wrap; }
+                    Text { text: "Pick up where you left off, or jump to a place."; color: Theme.text-muted; wrap: word-wrap; min-width: 0px; }
                 }
                 // Full buttons when there is room, icon buttons (with tooltips) otherwise.
                 if root.width >= 720px * Theme.grow: TextButton {

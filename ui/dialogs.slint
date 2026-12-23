@@ -57,7 +57,7 @@ export component DialogFrame inherits Rectangle {
         HorizontalLayout {
             spacing: 10px;
             if root.has-icon: Glyph { source: root.icon; width: 20px; height: 20px; tint: root.icon-tint; y: 2px; }
-            Text { text: root.title; color: Theme.text; font-size: Theme.font-title + 1px; font-weight: 600; horizontal-stretch: 1; wrap: word-wrap; }
+            Text { text: root.title; color: Theme.text; font-size: Theme.font-title + 1px; font-weight: 600; horizontal-stretch: 1; wrap: word-wrap; min-width: 0px; }
             IconButton { over: true; icon: Icons.close; size: 26px; glyph-size: 12px; tooltip: "Close"; clicked => { root.close(); } }
         }
         @children
@@ -87,8 +87,8 @@ export component ConfirmDialog inherits Rectangle {
             }
             VerticalLayout {
                 spacing: 8px;
-                Text { text: Dialogs.confirm-message; color: Theme.text; wrap: word-wrap; }
-                if Dialogs.confirm-detail != "": Text { text: Dialogs.confirm-detail; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
+                Text { text: Dialogs.confirm-message; color: Theme.text; wrap: word-wrap; min-width: 0px; }
+                if Dialogs.confirm-detail != "": Text { text: Dialogs.confirm-detail; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; min-width: 0px; }
             }
         }
         HorizontalLayout {
@@ -136,7 +136,7 @@ export component InputDialog inherits Rectangle {
                 color: Theme.danger;
                 font-size: Theme.font-small;
                 height: 16px;
-                wrap: word-wrap;
+                wrap: word-wrap; min-width: 0px;
             }
         }
         HorizontalLayout {
@@ -190,7 +190,7 @@ export component ConflictDialog inherits Rectangle {
                     padding: 12px;
                     spacing: 4px;
                     SectionTitle { text: "INCOMING"; }
-                    Text { text: Dialogs.conflict-source; color: Theme.text; wrap: word-wrap; font-size: Theme.font-small + 0.5px; }
+                    Text { text: Dialogs.conflict-source; color: Theme.text; wrap: word-wrap; min-width: 0px; font-size: Theme.font-small + 0.5px; }
                 }
             }
             Rectangle {
@@ -202,7 +202,7 @@ export component ConflictDialog inherits Rectangle {
                     padding: 12px;
                     spacing: 4px;
                     SectionTitle { text: "ALREADY THERE"; }
-                    Text { text: Dialogs.conflict-target; color: Theme.text; wrap: word-wrap; font-size: Theme.font-small + 0.5px; }
+                    Text { text: Dialogs.conflict-target; color: Theme.text; wrap: word-wrap; min-width: 0px; font-size: Theme.font-small + 0.5px; }
                 }
             }
         }
@@ -210,7 +210,7 @@ export component ConflictDialog inherits Rectangle {
             text: "Replace sends the existing file to the Recycle Bin first, so it can be restored.";
             color: Theme.text-muted;
             font-size: Theme.font-small;
-            wrap: word-wrap;
+            wrap: word-wrap; min-width: 0px;
         }
         HorizontalLayout {
             spacing: 8px;
@@ -287,7 +287,7 @@ export component BatchRenameDialog inherits Rectangle {
                     text: "{name} original name · {ext} extension · {n} number · {n:3} padded number · {date} modified date · {parent} folder name";
                     color: Theme.text-faint;
                     font-size: Theme.font-small;
-                    wrap: word-wrap;
+                    wrap: word-wrap; min-width: 0px;
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -339,7 +339,7 @@ export component BatchRenameDialog inherits Rectangle {
                         }
                     }
                 }
-                Text { text: Dialogs.rename-status; color: Dialogs.rename-ok ? Theme.text-muted : Theme.danger; font-size: Theme.font-small; wrap: word-wrap; }
+                Text { text: Dialogs.rename-status; color: Dialogs.rename-ok ? Theme.text-muted : Theme.danger; font-size: Theme.font-small; wrap: word-wrap; min-width: 0px; }
             }
         }
         HorizontalLayout {
@@ -642,7 +642,7 @@ export component Toast inherits Rectangle {
             y: (parent.height - self.height) / 2;
             tint: Dialogs.toast-kind == 1 ? #4CC38A : Dialogs.toast-kind == 2 ? #E8B04A : Dialogs.toast-kind == 3 ? #F0675D : #9FD9D1;
         }
-        words := Text { text: Dialogs.toast-text; color: #F2F4F6; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+        words := Text { text: Dialogs.toast-text; color: #F2F4F6; vertical-alignment: center; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
         if Dialogs.toast-action != "": Rectangle {
             width: act.preferred-width + 18px;
             height: 28px * Theme.grow;
@@ -673,7 +673,7 @@ export component RunnerDialog inherits Rectangle {
             text: "Runs in " + Dialogs.runner-cwd + " using cmd /C. Output is shown below; this is not an interactive terminal.";
             color: Theme.text-muted;
             font-size: Theme.font-small;
-            wrap: word-wrap;
+            wrap: word-wrap; min-width: 0px;
         }
         HorizontalLayout {
             spacing: 8px;

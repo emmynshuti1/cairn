@@ -56,8 +56,8 @@ component SettingRow inherits Rectangle {
         width: root.bare || Space.stacked ? root.width : max(40px, root.width - root.control-w - 16px);
         height: self.preferred-height;
         spacing: 2px;
-        Text { text: root.title; color: Theme.text; font-size: Theme.font-body; wrap: word-wrap; }
-        if root.description != "": Text { text: root.description; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; }
+        Text { text: root.title; color: Theme.text; font-size: Theme.font-body; wrap: word-wrap; min-width: 0px; }
+        if root.description != "": Text { text: root.description; color: Theme.text-muted; font-size: Theme.font-small; wrap: word-wrap; min-width: 0px; }
     }
     controls := HorizontalLayout {
         x: Space.stacked ? 0px : root.width - self.width;
@@ -75,7 +75,7 @@ component Page inherits VerticalLayout {
     spacing: 4px;
     alignment: start;
     Text { text: root.title; color: Theme.text; font-size: Theme.font-heading; font-weight: 600; }
-    Text { text: root.subtitle; color: Theme.text-muted; wrap: word-wrap; }
+    Text { text: root.subtitle; color: Theme.text-muted; wrap: word-wrap; min-width: 0px; }
     Rectangle { height: 12px; }
     @children
 }
@@ -863,7 +863,7 @@ export component SettingsView inherits Rectangle {
                                 Text {
                                     text: "No folders are indexed. Add a folder you search often, such as your projects or Documents folder.";
                                     color: Theme.text-muted;
-                                    wrap: word-wrap;
+                                    wrap: word-wrap; min-width: 0px;
                                 }
                             }
                             for r[i] in Prefs.index-roots: HorizontalLayout {
@@ -1016,7 +1016,7 @@ export component SettingsView inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Text { text: "Cairn " + Prefs.version; color: Theme.text; font-size: Theme.font-title; font-weight: 600; overflow: elide; }
-                            Text { text: "Find your way through your files."; color: Theme.text-muted; wrap: word-wrap; }
+                            Text { text: "Find your way through your files."; color: Theme.text-muted; wrap: word-wrap; min-width: 0px; }
                         }
                     }
                     Rectangle { height: 12px; }
@@ -1032,7 +1032,7 @@ export component SettingsView inherits Rectangle {
                     Text {
                         text: "Built with Rust, Slint, SQLite, cosmic-text, tiny-skia, hayro, the windows crate and others. See LICENSES.md in the installation folder.";
                         color: Theme.text-muted;
-                        wrap: word-wrap;
+                        wrap: word-wrap; min-width: 0px;
                         font-size: Theme.font-small;
                     }
                     Rectangle { height: 8px; }
